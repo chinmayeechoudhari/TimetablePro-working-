@@ -1,7 +1,13 @@
 import { useEffect, useMemo, useState, useRef } from 'react'
+import { useNavigate } from 'react-router-dom'
 import axios from 'axios'
 import UpcomingEventsModal from './UpcomingEventsModal'
 import ConfirmModal from './ConfirmModal'
+import DayInspectorDrawer from './calendar/DayInspectorDrawer'
+import RescheduleHubModal from './calendar/RescheduleHubModal'
+import CurriculumAuditModal from './calendar/CurriculumAuditModal'
+import ICalSyncModal from './calendar/ICalSyncModal'
+import AcademicCircularModal from './calendar/AcademicCircularModal'
 import { API_BASE } from '../lib/config'
 import { useRole } from '../context/RoleContext'
 
@@ -79,19 +85,33 @@ const inputCls = {
   outline: 'none', transition: 'border-color .15s',
 }
 
+const EMPTY_EVENT_FORM = {
+  title: '',
+  event_type: 'holiday',
+  start_date: '',
+  end_date: '',
+  is_closure: true,
+  suppresses_lectures: false,
+  approval_status: 'pending',
+  source: 'manual',
+  notes: '',
+  preferred_replacement_date: '',
+  preferred_replacement_period: '',
+  target_scope: 'All Institution',
+  reserved_rooms: ''
+}
+
 export default function CalendarPage() {
   const { isAdmin } = useRole()
+  const navigate = useNavigate()
   const [terms, setTerms] = useState([])
   const [selectedId, setSelectedId] = useState('')
   const [termForm, setTermForm] = useState(DEFAULT_TERM)
-  const [eventForm, setEventForm] = useState({
-    title: '', event_type: 'holiday', start_date: '', end_date: '',
-    is_closure: true, suppresses_lectures: false, approval_status: 'pending', source: 'manual', notes: '',
-    preferred_replacement_date: '', preferred_replacement_period: ''
-  })
+  const [eventForm, setEventForm] = useState(EMPTY_EVENT_FORM)
   const [events, setEvents] = useState([])
   const [rescheduleReport, setRescheduleReport] = useState(null)
-
+  const [scheduleData, setScheduleData] = useState({ sessions: [], total_sessions: 0, cancelled_sessions: 0, makeup_sessions_count: 0 })
+  const [makeupSessions, setMakeupSessions] = useState([])
   const [calendarMonth, setCalendarMonth] = useState('2026-10')
   const [viewMode, setViewMode] = useState('month') // 'month' | 'week' | 'agenda'
   const [loading, setLoading] = useState(true)
@@ -107,6 +127,14 @@ export default function CalendarPage() {
   const [eventToDeleteInPage, setEventToDeleteInPage] = useState(null)
   const [isDeletingInPage, setIsDeletingInPage] = useState(false)
   const [showAllEventsModal, setShowAllEventsModal] = useState(false)
+  const [selectedDateForDrawer, setSelectedDateForDrawer] = useState(null)
+  const [showDayDrawer, setShowDayDrawer] = useState(false)
+  const [showMakeUpHub, setShowMakeUpHub] = useState(false)
+  const [showAuditModal, setShowAuditModal] = useState(false)
+  const [showICalModal, setShowICalModal] = useState(false)
+  const [showCircularModal, setShowCircularModal] = useState(false)
+  const [showDensityHeatmap, setShowDensityHeatmap] = useState(false)
+  const [filterCategory, setFilterCategory] = useState('all') // 'all' | 'holiday' | 'exam' | 'vacation' | 'working_day'
   const [notice, setNotice] = useState('')
   const [error, setError] = useState('')
   const [dragOver, setDragOver] = useState(false)
@@ -155,7 +183,17 @@ export default function CalendarPage() {
 
   const eventsByDate = useMemo(() => {
     const result = {}
-    for (const event of events) {
+    const evts = filterCategory === 'all'
+      ? events
+      : filterCategory === 'holiday'
+      ? events.filter(e => e.event_type === 'holiday' || e.event_type === 'closure' || e.is_closure)
+      : filterCategory === 'exam'
+      ? events.filter(e => e.event_type === 'exam')
+      : filterCategory === 'vacation'
+      ? events.filter(e => e.event_type === 'vacation')
+      : events.filter(e => e.event_type === 'working_day' || e.is_working_day_override)
+
+    for (const event of evts) {
       let day = toDate(event.start_date)
       const end = toDate(event.end_date)
       while (day <= end) {
@@ -165,7 +203,7 @@ export default function CalendarPage() {
       }
     }
     return result
-  }, [events])
+  }, [events, filterCategory])
 
   const upcomingEvents = useMemo(() => {
     const todayStr = localDateKey(new Date())
@@ -205,11 +243,37 @@ export default function CalendarPage() {
     return next
   }
 
+  async function loadSchedule(termId = selectedId) {
+    if (!termId) { setScheduleData({ sessions: [], total_sessions: 0, cancelled_sessions: 0, makeup_sessions_count: 0 }); return }
+    try {
+      const res = await axios.get(`${API}/calendar/terms/${termId}/schedule`)
+      setScheduleData(res.data)
+    } catch (e) {
+      console.warn('Could not load term schedule:', e)
+    }
+  }
+
+  async function loadMakeupSessions(termId = selectedId) {
+    if (!termId) { setMakeupSessions([]); return }
+    try {
+      const res = await axios.get(`${API}/calendar/terms/${termId}/makeup-sessions`)
+      setMakeupSessions(res.data)
+    } catch (e) {
+      console.warn('Could not load makeup sessions:', e)
+    }
+  }
+
   async function loadEvents(termId = selectedId) {
     if (!termId) { setEvents([]); return }
-    const response = await axios.get(`${API}/calendar/terms/${termId}/events`)
-    const list = response.data || []
-    setEvents(isAdmin ? list : list.filter(e => e.approval_status === 'approved'))
+    try {
+      const response = await axios.get(`${API}/calendar/terms/${termId}/events`)
+      const list = response.data || []
+      setEvents(isAdmin ? list : list.filter(e => e.approval_status === 'approved'))
+    } catch {
+      setError('Could not load calendar events for this term.')
+    }
+    loadSchedule(termId)
+    loadMakeupSessions(termId)
   }
 
   useEffect(() => {
@@ -238,16 +302,13 @@ export default function CalendarPage() {
   }, [])
 
   useEffect(() => {
-    if (!selectedId) { setEvents([]); return }
-    let alive = true
-    axios.get(`${API}/calendar/terms/${selectedId}/events`)
-      .then(response => {
-        if (!alive) return
-        const list = response.data || []
-        setEvents(isAdmin ? list : list.filter(e => e.approval_status === 'approved'))
-      })
-      .catch(() => { if (alive) setError('Could not load calendar events for this term.') })
-    return () => { alive = false }
+    if (!selectedId) {
+      setEvents([])
+      setScheduleData({ sessions: [], total_sessions: 0, cancelled_sessions: 0, makeup_sessions_count: 0 })
+      setMakeupSessions([])
+      return
+    }
+    loadEvents(selectedId)
   }, [selectedId, isAdmin])
 
   useEffect(() => {
@@ -292,6 +353,77 @@ export default function CalendarPage() {
       conflictCount: conflicts.length,
     }
   }, [eventForm.preferred_replacement_date, eventForm.preferred_replacement_period, latestDraftSessions])
+
+  async function handleDeclareWorkingDay(dateStr) {
+    if (!selectedId || !dateStr) return
+    try {
+      await axios.post(`${API}/calendar/terms/${selectedId}/events`, {
+        title: 'Special Working Day',
+        event_type: 'working_day',
+        start_date: dateStr,
+        end_date: dateStr,
+        is_closure: false,
+        is_working_day_override: true,
+        source: 'Manual Working Day Declaration',
+        approval_status: 'approved',
+        notes: 'Declared special working day to compensate for holidays.',
+      })
+      setNotice(`Declared ${dateStr} as an instructional working day!`)
+      setTimeout(() => setNotice(''), 3500)
+      loadEvents(selectedId)
+    } catch (err) {
+      setError(err.response?.data?.detail || 'Failed to declare working day.')
+    }
+  }
+
+  const sessionsByDate = useMemo(() => {
+    const map = {}
+    for (const s of scheduleData.sessions || []) {
+      ;(map[s.date] ||= []).push(s)
+    }
+    return map
+  }, [scheduleData])
+
+  const termMonths = useMemo(() => {
+    if (!selectedTerm) return []
+    const start = toDate(selectedTerm.start_date)
+    const end = toDate(selectedTerm.end_date)
+    const list = []
+    let cur = new Date(start.getFullYear(), start.getMonth(), 1, 12)
+    while (cur <= end) {
+      const key = `${cur.getFullYear()}-${String(cur.getMonth() + 1).padStart(2, '0')}`
+      const label = cur.toLocaleDateString('en-US', { month: 'short', year: '2-digit' })
+      list.push({ key, label })
+      cur = new Date(cur.getFullYear(), cur.getMonth() + 1, 1, 12)
+    }
+    return list
+  }, [selectedTerm])
+
+  // Keyboard navigation shortcuts
+  useEffect(() => {
+    function handleKeyDown(e) {
+      if (['INPUT', 'TEXTAREA', 'SELECT'].includes(document.activeElement?.tagName)) return
+      if (showDayDrawer || showMakeUpHub || showAuditModal || showICalModal || showCircularModal || showEventForm || showTermForm) return
+
+      if (e.key === 'ArrowLeft') {
+        e.preventDefault()
+        setCalendarMonth(localDateKey(new Date(monthDate.getFullYear(), monthDate.getMonth() - 1, 1, 12)).slice(0, 7))
+      } else if (e.key === 'ArrowRight') {
+        e.preventDefault()
+        setCalendarMonth(localDateKey(new Date(monthDate.getFullYear(), monthDate.getMonth() + 1, 1, 12)).slice(0, 7))
+      } else if (e.key.toLowerCase() === 't') {
+        setCalendarMonth(localDateKey(new Date()).slice(0, 7))
+      } else if (e.key.toLowerCase() === 'm') {
+        setViewMode('month')
+      } else if (e.key.toLowerCase() === 'w') {
+        setViewMode('week')
+      } else if (e.key.toLowerCase() === 'a') {
+        setViewMode('agenda')
+      }
+    }
+    window.addEventListener('keydown', handleKeyDown)
+    return () => window.removeEventListener('keydown', handleKeyDown)
+  }, [monthDate, showDayDrawer, showMakeUpHub, showAuditModal, showICalModal, showCircularModal, showEventForm, showTermForm])
 
   async function createTerm(event) {
     event.preventDefault()
@@ -398,6 +530,16 @@ export default function CalendarPage() {
     }
   }
 
+  function openAddEvent(prefillDate = null) {
+    setEditingEvent(null)
+    setEventForm({
+      ...EMPTY_EVENT_FORM,
+      start_date: prefillDate || selectedTerm?.start_date || '',
+      end_date: prefillDate || selectedTerm?.start_date || '',
+    })
+    setShowEventForm(true)
+  }
+
   function openEditEvent(evt) {
     setEditingEvent(evt)
     setEventForm({
@@ -412,6 +554,8 @@ export default function CalendarPage() {
       notes: evt.notes || '',
       preferred_replacement_date: evt.preferred_replacement_date || '',
       preferred_replacement_period: evt.preferred_replacement_period || '',
+      target_scope: evt.target_scope || 'All Institution',
+      reserved_rooms: evt.reserved_rooms || '',
     })
     setShowEventForm(true)
   }
@@ -429,7 +573,7 @@ export default function CalendarPage() {
         is_working_day_override: eventForm.event_type === 'working_day' ? true : null
       }
       let savedEvent
-      if (editingEvent) {
+      if (editingEvent && editingEvent.event_id) {
         savedEvent = await axios.patch(`${API}/calendar/events/${editingEvent.event_id}`, payload)
         setNotice(`Calendar event "${savedEvent.data.title}" updated.`)
       } else {
@@ -437,7 +581,7 @@ export default function CalendarPage() {
         setNotice(savedEvent.data.approval_status === 'pending' ? 'Calendar event saved for review. Approve a closure to start date-aware rescheduling.' : 'Calendar event saved.')
       }
       await loadEvents(selectedTerm.term_id)
-      setEventForm({ title: '', event_type: 'holiday', start_date: '', end_date: '', is_closure: true, suppresses_lectures: false, approval_status: 'pending', source: 'manual', notes: '', preferred_replacement_date: '', preferred_replacement_period: '' })
+      setEventForm(EMPTY_EVENT_FORM)
       setEditingEvent(null)
       setShowEventForm(false)
       if (savedEvent.data.approval_status === 'approved' && (savedEvent.data.is_closure || savedEvent.data.suppresses_lectures)) {
@@ -1237,32 +1381,95 @@ export default function CalendarPage() {
                 : 'View approved semester holidays, examination schedules, and upcoming institutional events.'}
             </p>
           </div>
-          {isAdmin && (
-            <div className="cal-header-actions">
-              <button
-                type="button"
-                className="cal-btn-generate"
-                onClick={() => optimizeAfterCalendarApproval('Academic Calendar')}
-                disabled={isOptimizing || !selectedTerm}
-                style={{ display: 'inline-flex', alignItems: 'center', gap: 7 }}
-                title="Run date-aware CP-SAT solver to schedule makeups for all approved holidays"
-              >
-                {isOptimizing ? (
-                  <>
-                    <span style={{ width: 14, height: 14, border: '2px solid #fff', borderTopColor: 'transparent', borderRadius: '50%', display: 'inline-block', animation: 'spin 0.7s linear infinite' }} />
-                    Rescheduling...
-                  </>
-                ) : (
-                  <>
-                    <span>⚡</span> Optimize &amp; Reschedule
-                  </>
-                )}
-              </button>
-              <button type="button" className="cal-btn-add" onClick={() => setShowEventForm(true)}>
-                <PlusIcon /> Add event
-              </button>
-            </div>
-          )}
+          <div className="cal-header-actions">
+            {isAdmin && (
+              <>
+                <button
+                  type="button"
+                  className="cal-btn-add"
+                  onClick={() => setShowMakeUpHub(true)}
+                  style={{ position: 'relative' }}
+                  title="Reschedule & Make-Up Class Hub"
+                >
+                  <span>🔄</span> Make-Up Hub
+                  {scheduleData.cancelled_sessions > 0 && (
+                    <span
+                      style={{
+                        marginLeft: 4,
+                        padding: '1px 6px',
+                        borderRadius: 999,
+                        fontSize: 10,
+                        fontWeight: 800,
+                        background: '#dc2626',
+                        color: '#fff',
+                      }}
+                    >
+                      {scheduleData.cancelled_sessions}
+                    </span>
+                  )}
+                </button>
+
+                <button
+                  type="button"
+                  className="cal-btn-add"
+                  onClick={() => setShowAuditModal(true)}
+                  title="NAAC/NBA Curriculum Contact Hours Audit"
+                >
+                  <span>📊</span> Accreditation Audit
+                </button>
+              </>
+            )}
+
+            <button
+              type="button"
+              className="cal-btn-add"
+              onClick={() => setShowICalModal(true)}
+              title="Export iCalendar (.ics) / Subscribe"
+            >
+              <span>📅</span> Sync & iCal
+            </button>
+
+            <button
+              type="button"
+              className="cal-btn-add"
+              onClick={() => setShowCircularModal(true)}
+              title="Print Official Academic Circular Notice"
+            >
+              <span>📜</span> Notice
+            </button>
+
+            {isAdmin && (
+              <>
+                <button type="button" className="cal-btn-add" onClick={() => openAddEvent()}>
+                  <PlusIcon /> Add event
+                </button>
+
+                <button
+                  type="button"
+                  className="cal-btn-generate"
+                  onClick={() => optimizeAfterCalendarApproval('Academic Calendar')}
+                  disabled={isOptimizing || !selectedTerm}
+                  style={{ display: 'inline-flex', alignItems: 'center', gap: 7 }}
+                  title="Run date-aware CP-SAT solver to schedule makeups for all approved holidays"
+                >
+                  {isOptimizing ? (
+                    <>
+                      <span style={{ width: 14, height: 14, border: '2px solid #fff', borderTopColor: 'transparent', borderRadius: '50%', display: 'inline-block', animation: 'spin 0.7s linear infinite' }} />
+                      Rescheduling...
+                    </>
+                  ) : (
+                    <>
+                      <span>⚡</span> Optimize &amp; Reschedule
+                    </>
+                  )}
+                </button>
+
+                <button type="button" className="cal-btn-add" onClick={() => navigate('/generate')}>
+                  <SparklesIcon /> Generate timetable
+                </button>
+              </>
+            )}
+          </div>
         </div>
 
         {rescheduleReport?.unresolved_sessions?.length > 0 && (
@@ -1279,6 +1486,70 @@ export default function CalendarPage() {
                   <div>{item.reason}</div>
                 </div>
               ))}
+            </div>
+          </div>
+        )}
+
+        {/* Term Months Quick Jumper & Heatmap Row */}
+        {termMonths.length > 0 && (
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12, marginBottom: 18, flexWrap: 'wrap' }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+              <span style={{ fontSize: 11, fontWeight: 800, color: 'var(--text-muted, #64748b)', letterSpacing: '0.06em', textTransform: 'uppercase', marginRight: 4 }}>
+                Academic Term:
+              </span>
+              {termMonths.map((m) => {
+                const isActive = calendarMonth === m.key
+                return (
+                  <button
+                    key={m.key}
+                    type="button"
+                    onClick={() => setCalendarMonth(m.key)}
+                    style={{
+                      padding: '5px 13px',
+                      borderRadius: 20,
+                      fontSize: 12,
+                      fontWeight: 700,
+                      border: '1px solid',
+                      borderColor: isActive ? '#2563eb' : 'var(--border-color, #cbd5e1)',
+                      background: isActive ? '#2563eb' : 'var(--card-bg, #ffffff)',
+                      color: isActive ? '#ffffff' : 'var(--text-main, #334155)',
+                      cursor: 'pointer',
+                      transition: 'all 0.15s ease',
+                      boxShadow: isActive ? '0 2px 6px rgba(37,99,235,0.25)' : 'none',
+                    }}
+                  >
+                    {m.label}
+                  </button>
+                )
+              })}
+            </div>
+
+            <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+              <button
+                type="button"
+                onClick={() => setShowDensityHeatmap(!showDensityHeatmap)}
+                style={{
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: 6,
+                  padding: '5px 12px',
+                  borderRadius: 20,
+                  fontSize: 12,
+                  fontWeight: 700,
+                  border: '1px solid',
+                  borderColor: showDensityHeatmap ? '#f59e0b' : 'var(--border-color, #cbd5e1)',
+                  background: showDensityHeatmap ? '#fffbeb' : 'var(--card-bg, #ffffff)',
+                  color: showDensityHeatmap ? '#b45309' : 'var(--text-muted, #64748b)',
+                  cursor: 'pointer',
+                }}
+              >
+                <span>🔥</span>
+                <span>Schedule Heatmap: <b>{showDensityHeatmap ? 'ON' : 'OFF'}</b></span>
+              </button>
+
+              <span style={{ fontSize: 11, color: 'var(--text-muted, #94a3b8)', fontWeight: 500 }}>
+                Shortcuts: [←/→] Navigate • [T] Today • [M/W/A] Views
+              </span>
             </div>
           </div>
         )}
@@ -1585,8 +1856,43 @@ export default function CalendarPage() {
             </div>
 
             {/* View Mode: Month Grid */}
+            {/* View Mode: Month Grid */}
             {viewMode === 'month' && (
               <>
+                {/* Category Filter Row */}
+                <div style={{ display: 'flex', alignItems: 'center', gap: 6, padding: '10px 18px', borderBottom: '1px solid #f1f5f9', background: '#fafbfc', flexWrap: 'wrap' }}>
+                  <span style={{ fontSize: 11, fontWeight: 800, color: 'var(--text-muted, #64748b)', letterSpacing: '0.04em', textTransform: 'uppercase', marginRight: 4 }}>
+                    Filter:
+                  </span>
+                  {[
+                    { id: 'all', label: 'All Activities' },
+                    { id: 'holiday', label: '🏖️ Holidays & Closures' },
+                    { id: 'exam', label: '📝 Examinations' },
+                    { id: 'vacation', label: '🌴 Breaks' },
+                    { id: 'working_day', label: '💼 Working Days' },
+                  ].map(f => (
+                    <button
+                      key={f.id}
+                      type="button"
+                      onClick={() => setFilterCategory(f.id)}
+                      style={{
+                        padding: '4px 10px',
+                        borderRadius: 6,
+                        fontSize: 11.5,
+                        fontWeight: 700,
+                        border: '1px solid',
+                        borderColor: filterCategory === f.id ? '#2563eb' : 'transparent',
+                        background: filterCategory === f.id ? '#eff6ff' : 'transparent',
+                        color: filterCategory === f.id ? '#1d4ed8' : 'var(--text-muted, #64748b)',
+                        cursor: 'pointer',
+                        transition: 'all 0.12s',
+                      }}
+                    >
+                      {f.label}
+                    </button>
+                  ))}
+                </div>
+
                 <div className="cal-grid-table">
                   {['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'].map(day => (
                     <div key={day} className="cal-th">{day}</div>
@@ -1598,36 +1904,114 @@ export default function CalendarPage() {
                     const isToday = key === localDateKey(new Date())
                     const isOutsideTerm = selectedTerm && (date < toDate(selectedTerm.start_date) || date > toDate(selectedTerm.end_date))
 
+                    const daySessionsList = sessionsByDate[key] || []
+                    const activeSessionsCount = daySessionsList.filter(s => s.status === 'scheduled' || s.status === 'makeup_session').length
+                    const cancelledSessionsCount = daySessionsList.filter(s => s.status === 'cancelled_holiday').length
+                    const hasMakeups = daySessionsList.some(s => s.status === 'makeup_session')
+
                     let cls = 'cal-td'
                     if (!isCurrentMonth || isOutsideTerm) cls += ' faded'
                     if (isToday) cls += ' today-cell'
 
+                    // Dynamic Heatmap background
+                    let customBg = undefined
+                    if (showDensityHeatmap && isCurrentMonth && !isOutsideTerm) {
+                      if (cancelledSessionsCount > 0 && activeSessionsCount === 0) {
+                        customBg = 'rgba(239, 68, 68, 0.08)'
+                      } else if (activeSessionsCount >= 20) {
+                        customBg = 'rgba(124, 58, 237, 0.12)'
+                      } else if (activeSessionsCount >= 10) {
+                        customBg = 'rgba(37, 99, 235, 0.08)'
+                      } else if (activeSessionsCount > 0) {
+                        customBg = 'rgba(16, 185, 129, 0.08)'
+                      }
+                    }
+
                     return (
-                      <div key={key + '-' + index} className={cls}>
-                        <div className="cal-date-top">
-                          <span className="cal-date-num">{date.getDate()}</span>
-                          {isToday && <span className="cal-badge-today">TODAY</span>}
+                      <div
+                        key={key + '-' + index}
+                        className={cls}
+                        onClick={() => {
+                          setSelectedDateForDrawer(key)
+                          setShowDayDrawer(true)
+                        }}
+                        style={{
+                          cursor: 'pointer',
+                          background: customBg,
+                          transition: 'all 0.15s ease',
+                        }}
+                        title={`Click to inspect ${key}`}
+                      >
+                        <div className="cal-date-top" style={{ justifyContent: 'space-between' }}>
+                          <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
+                            <span className="cal-date-num">{date.getDate()}</span>
+                            {isToday && <span className="cal-badge-today">TODAY</span>}
+                          </div>
+
+                          {/* Density Heatmap Badge */}
+                          {showDensityHeatmap && isCurrentMonth && !isOutsideTerm && (
+                            <div>
+                              {cancelledSessionsCount > 0 && activeSessionsCount === 0 ? (
+                                <span style={{ fontSize: 9, fontWeight: 800, color: '#dc2626', background: '#fee2e2', padding: '1px 5px', borderRadius: 4 }}>
+                                  CLOSED
+                                </span>
+                              ) : activeSessionsCount > 0 ? (
+                                <span style={{ fontSize: 9, fontWeight: 700, color: '#1e40af', background: '#dbeafe', padding: '1px 5px', borderRadius: 4 }}>
+                                  {activeSessionsCount} cls
+                                </span>
+                              ) : null}
+                            </div>
+                          )}
+
+                          {!showDensityHeatmap && hasMakeups && (
+                            <span style={{ fontSize: 8.5, fontWeight: 800, color: '#059669', background: '#d1fae5', padding: '1px 4px', borderRadius: 4 }}>
+                              MAKE-UP
+                            </span>
+                          )}
                         </div>
+
                         <div>
                           {dayEvents.slice(0, 2).map((evt, i) => {
                             let chipCls = 'cal-chip'
                             if (evt.event_type === 'exam') chipCls += ' exam'
                             else if (evt.event_type === 'working_day') chipCls += ' working'
+                            else if (evt.event_type === 'vacation') chipCls += ' vacation'
                             else if (!evt.is_closure && evt.event_type !== 'holiday') chipCls += ' other'
+
+                            const isMultiDay = evt.start_date !== evt.end_date
+                            const isSpanStart = key === evt.start_date
+                            const isSpanEnd = key === evt.end_date
 
                             return (
                               <div
                                 key={evt.event_id || i}
                                 className={chipCls}
-                                title={`${evt.title} (${evt.event_type})`}
+                                title={`${evt.title} (${evt.event_type})${evt.target_scope ? ` • ${evt.target_scope}` : ''}`}
+                                style={{
+                                  borderRadius: isMultiDay
+                                    ? isSpanStart
+                                      ? '6px 2px 2px 6px'
+                                      : isSpanEnd
+                                      ? '2px 6px 6px 2px'
+                                      : '2px'
+                                    : '6px',
+                                  display: 'flex',
+                                  alignItems: 'center',
+                                  gap: 3,
+                                  fontWeight: 600,
+                                }}
                               >
-                                {evt.title}
+                                {isMultiDay && isSpanStart && <span style={{ fontSize: 9 }}>▶</span>}
+                                <span style={{ flex: 1, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                                  {evt.title}
+                                </span>
+                                {isMultiDay && !isSpanEnd && <span style={{ fontSize: 8, opacity: 0.7 }}>→</span>}
                               </div>
                             )
                           })}
                           {dayEvents.length > 2 && (
-                            <div style={{ fontSize: 9.5, color: '#64748b', fontWeight: 600, paddingLeft: 2 }}>
-                              +{dayEvents.length - 2} more
+                            <div style={{ fontSize: 9.5, color: '#2563eb', fontWeight: 700, paddingLeft: 2 }}>
+                              +{dayEvents.length - 2} more...
                             </div>
                           )}
                         </div>
@@ -1994,6 +2378,30 @@ export default function CalendarPage() {
                     Preferred date and period are optional. If left blank or if you choose &ldquo;Let solver find &amp; optimize&rdquo;, the CP-SAT solver automatically searches for eligible vacant slots in the same week and throughout the semester.
                   </div>
                 )}
+
+                <FieldInput label="Applicable scope / audience">
+                  <select
+                    style={inputCls}
+                    value={eventForm.target_scope || 'All Institution'}
+                    onChange={e => setEventField('target_scope', e.target.value)}
+                  >
+                    <option value="All Institution">All Institution / Entire Campus</option>
+                    <option value="Undergraduate (UG)">Undergraduate (UG) Only</option>
+                    <option value="Postgraduate (PG)">Postgraduate (PG) Only</option>
+                    <option value="Faculty & Staff">Faculty & Staff Only</option>
+                    <option value="First Year Batch">First Year Batch Only</option>
+                    <option value="Final Year Students">Final Year Students Only</option>
+                    <option value="Examination Dept">Examination Department</option>
+                  </select>
+                </FieldInput>
+                <FieldInput label="Reserved venues / rooms (optional)">
+                  <input
+                    style={inputCls}
+                    value={eventForm.reserved_rooms || ''}
+                    onChange={e => setEventField('reserved_rooms', e.target.value)}
+                    placeholder="e.g. Auditorium, LH-101, Computer Lab 2"
+                  />
+                </FieldInput>
                 <div style={{ gridColumn: '1 / -1' }}>
                   <FieldInput label="Notes (optional)">
                     <input
@@ -2139,15 +2547,7 @@ export default function CalendarPage() {
         onEventUpdated={isAdmin ? async () => {
           await loadEvents(selectedTerm?.term_id)
         } : undefined}
-        onOpenAddEvent={isAdmin ? () => {
-          setEditingEvent(null)
-          setEventForm({
-            title: '', event_type: 'holiday', start_date: '', end_date: '',
-            is_closure: true, suppresses_lectures: false, approval_status: 'pending', source: 'manual', notes: '',
-            preferred_replacement_date: '', preferred_replacement_period: ''
-          })
-          setShowEventForm(true)
-        } : undefined}
+        onOpenAddEvent={isAdmin ? () => openAddEvent() : undefined}
       />
 
       {/* ─── Confirmation Modal for Deleting Events on Calendar Page ─── */}
@@ -2161,6 +2561,61 @@ export default function CalendarPage() {
         isDeleting={isDeletingInPage}
         onConfirm={handleConfirmDeleteInPage}
         onCancel={() => setEventToDeleteInPage(null)}
+      />
+
+      {/* ─── Day Detail Inspector Drawer ─── */}
+      <DayInspectorDrawer
+        isOpen={showDayDrawer}
+        onClose={() => setShowDayDrawer(false)}
+        date={selectedDateForDrawer}
+        events={events}
+        scheduleData={scheduleData}
+        makeupSessions={makeupSessions}
+        term={selectedTerm}
+        onOpenAddEvent={(prefillDate) => openAddEvent(prefillDate)}
+        onEditEvent={(event) => openEditEvent(event)}
+        onDeleteEvent={removeEvent}
+        onOpenMakeUpHub={() => setShowMakeUpHub(true)}
+        onDeclareWorkingDay={handleDeclareWorkingDay}
+      />
+
+      {/* ─── Reschedule & Make-Up Sessions Hub ─── */}
+      <RescheduleHubModal
+        isOpen={showMakeUpHub}
+        onClose={() => setShowMakeUpHub(false)}
+        term={selectedTerm}
+        scheduleData={scheduleData}
+        makeupSessions={makeupSessions}
+        onReload={() => {
+          if (selectedTerm?.term_id) {
+            loadSchedule(selectedTerm.term_id)
+            loadMakeupSessions(selectedTerm.term_id)
+            loadEvents(selectedTerm.term_id)
+          }
+        }}
+      />
+
+      {/* ─── NAAC / NBA Curriculum Contact Hours Audit Modal ─── */}
+      <CurriculumAuditModal
+        isOpen={showAuditModal}
+        onClose={() => setShowAuditModal(false)}
+        term={selectedTerm}
+      />
+
+      {/* ─── RFC 5545 iCal & WebCal Calendar Sync Modal ─── */}
+      <ICalSyncModal
+        isOpen={showICalModal}
+        onClose={() => setShowICalModal(false)}
+        term={selectedTerm}
+        backendBaseUrl={API}
+      />
+
+      {/* ─── Official Institutional Academic Notice / Circular Modal ─── */}
+      <AcademicCircularModal
+        isOpen={showCircularModal}
+        onClose={() => setShowCircularModal(false)}
+        term={selectedTerm}
+        events={events}
       />
     </>
   )

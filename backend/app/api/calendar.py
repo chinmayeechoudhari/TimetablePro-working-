@@ -3,13 +3,13 @@ import re
 from datetime import date, datetime
 from typing import Literal
 
-from fastapi import APIRouter, Depends, HTTPException, Query, UploadFile, File
+from fastapi import APIRouter, Depends, HTTPException, Query, UploadFile, File, Response
 from pydantic import BaseModel, Field, model_validator
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.core.config import get_db
-from app.models.calendar import AcademicTerm, CalendarEvent
+from app.models.calendar import AcademicTerm, CalendarEvent, MakeUpSession
 from app.models.models import Constraint, Subject, SubjectDefinition, TeacherSubject, Timetable, TeachingAssignment
 from app.models.semester import TimetableVersion
 
@@ -65,6 +65,8 @@ class EventCreate(BaseModel):
     suppresses_lectures: bool = False
     preferred_replacement_date: date | None = None
     preferred_replacement_period: int | None = Field(default=None, ge=1, le=20)
+    target_scope: str | None = Field(default="All Institution", max_length=80)
+    reserved_rooms: str | None = Field(default=None, max_length=160)
     source: str = Field(default="manual", max_length=200)
     approval_status: Literal["pending", "approved", "rejected"] = "pending"
     notes: str | None = None
@@ -84,6 +86,19 @@ class EventCreate(BaseModel):
             if self.event_type == "exam":
                 self.is_closure = False
         return self
+
+
+class MakeUpSessionCreate(BaseModel):
+    original_date: date
+    makeup_date: date
+    class_id: int
+    subject_id: int
+    teacher_id: int
+    room_id: int | None = None
+    slot_id: int | None = None
+    period_number: int | None = None
+    reason: str | None = Field(default="Compensatory lecture", max_length=200)
+    notes: str | None = None
 
 
 def serialize_term(term: AcademicTerm):
@@ -114,9 +129,30 @@ def serialize_event(event: CalendarEvent):
         "suppresses_lectures": event.suppresses_lectures if event.suppresses_lectures is not None else False,
         "preferred_replacement_date": event.preferred_replacement_date.isoformat() if event.preferred_replacement_date else None,
         "preferred_replacement_period": event.preferred_replacement_period,
+        "target_scope": getattr(event, "target_scope", "All Institution") or "All Institution",
+        "reserved_rooms": getattr(event, "reserved_rooms", None),
         "source": event.source,
         "approval_status": event.approval_status,
         "notes": event.notes,
+    }
+
+
+def serialize_makeup_session(session: MakeUpSession):
+    return {
+        "session_id": session.session_id,
+        "term_id": session.term_id,
+        "original_date": session.original_date.isoformat(),
+        "makeup_date": session.makeup_date.isoformat(),
+        "class_id": session.class_id,
+        "subject_id": session.subject_id,
+        "teacher_id": session.teacher_id,
+        "room_id": session.room_id,
+        "slot_id": session.slot_id,
+        "period_number": session.period_number,
+        "reason": session.reason,
+        "status": session.status,
+        "notes": session.notes,
+        "created_at": session.created_at.isoformat() if session.created_at else None,
     }
 
 
@@ -719,6 +755,18 @@ def get_term_schedule(term_id: int, version_id: int | None = Query(default=None)
         return working, day_events, closed, suppressed
     results = []
     day = term.start_date
+    makeup_sessions = (
+        db.query(MakeUpSession)
+        .filter(MakeUpSession.term_id == term_id, MakeUpSession.status == "approved")
+        .all()
+    )
+    # Map make-up sessions by date and by original date
+    makeups_by_date = {}
+    compensated_originals = set()
+    for ms in makeup_sessions:
+        makeups_by_date.setdefault(ms.makeup_date.isoformat(), []).append(ms)
+        compensated_originals.add((ms.original_date.isoformat(), ms.class_id, ms.subject_id, ms.period_number))
+
     while day <= term.end_date:
         is_working, day_events, is_closed, is_suppressed = day_state(day)
         matching = [(row, slots.get(row.slot_id)) for row in weekly_rows
@@ -734,13 +782,261 @@ def get_term_schedule(term_id: int, version_id: int | None = Query(default=None)
                     "event_titles": [event.title for event in day_events],
                     "suggested_replacement_date": None,
                 })
+        # Inject make-up sessions for this day
+        for ms in makeups_by_date.get(day.isoformat(), []):
+            results.append({
+                "date": day.isoformat(),
+                "weekday": day.strftime("%A"),
+                "status": "makeup_session",
+                "class_id": ms.class_id,
+                "subject_id": ms.subject_id,
+                "teacher_id": ms.teacher_id,
+                "room_id": ms.room_id,
+                "slot_id": ms.slot_id,
+                "period_number": ms.period_number,
+                "event_titles": [f"Make-Up: {ms.reason}"],
+                "original_date": ms.original_date.isoformat(),
+                "makeup_id": ms.session_id,
+            })
+
         day += timedelta(days=1)
     return {
-        "term": serialize_term(term), "version": None,
-        "total_sessions": sum(item["status"] == "scheduled" for item in results),
+        "term": serialize_term(term),
+        "version": None,
+        "total_sessions": sum(item["status"] in ("scheduled", "makeup_session") for item in results),
         "cancelled_sessions": sum(item["status"] == "cancelled_holiday" for item in results),
-        "sessions": results, "source": "legacy_weekly_template",
+        "makeup_sessions_count": len(makeup_sessions),
+        "sessions": results,
+        "source": "legacy_weekly_template",
         "note": "No semester version exists yet; showing the legacy weekly template.",
+    }
+
+
+@router.get("/terms/{term_id}/export.ics")
+def export_icalendar(
+    term_id: int,
+    filter: str = Query(default="all"),  # all | holidays | exams | closures
+    db: Session = Depends(get_db),
+):
+    """Generate standard RFC 5545 iCalendar data for the academic term."""
+    from datetime import timedelta
+    term = get_term_or_404(db, term_id)
+    query = db.query(CalendarEvent).filter(CalendarEvent.term_id == term_id, CalendarEvent.approval_status == "approved")
+    if filter == "holidays":
+        query = query.filter(CalendarEvent.event_type.in_(["holiday", "closure"]))
+    elif filter == "exams":
+        query = query.filter(CalendarEvent.event_type == "exam")
+    elif filter == "closures":
+        query = query.filter(CalendarEvent.is_closure == True)
+
+    events = query.order_by(CalendarEvent.start_date).all()
+    now_str = datetime.utcnow().strftime("%Y%m%dT%H%M%SZ")
+
+    lines = [
+        "BEGIN:VCALENDAR",
+        "VERSION:2.0",
+        "PRODID:-//TimetablePro//Academic Calendar//EN",
+        "CALSCALE:GREGORIAN",
+        "METHOD:PUBLISH",
+        f"X-WR-CALNAME:{term.term_name} - {term.academic_year}",
+        f"X-WR-TIMEZONE:{term.timezone or 'Asia/Kolkata'}",
+    ]
+
+    for evt in events:
+        start_val = evt.start_date.strftime("%Y%m%d")
+        end_val = (evt.end_date + timedelta(days=1)).strftime("%Y%m%d")
+        uid = f"timetablepro-term{term_id}-event{evt.event_id}@academic.pro"
+        summary = evt.title.replace("\n", " ").replace(";", "\\;").replace(",", "\\,")
+        desc_parts = [f"Type: {evt.event_type.title()}"]
+        if getattr(evt, "target_scope", None):
+            desc_parts.append(f"Scope: {evt.target_scope}")
+        if getattr(evt, "reserved_rooms", None):
+            desc_parts.append(f"Reserved Venues: {evt.reserved_rooms}")
+        if evt.notes:
+            desc_parts.append(f"Notes: {evt.notes}")
+        description = "\\n".join(desc_parts).replace(";", "\\;")
+
+        lines.extend([
+            "BEGIN:VEVENT",
+            f"UID:{uid}",
+            f"DTSTAMP:{now_str}",
+            f"DTSTART;VALUE=DATE:{start_val}",
+            f"DTEND;VALUE=DATE:{end_val}",
+            f"SUMMARY:{summary}",
+            f"DESCRIPTION:{description}",
+            f"CATEGORIES:{evt.event_type.upper()}",
+            "STATUS:CONFIRMED",
+            "END:VEVENT",
+        ])
+
+    lines.append("END:VCALENDAR")
+    ics_body = "\r\n".join(lines) + "\r\n"
+
+    filename = f"academic_calendar_{term.academic_year}_{term.term_name}".replace(" ", "_").replace("–", "-")
+    return Response(
+        content=ics_body,
+        media_type="text/calendar; charset=utf-8",
+        headers={
+            "Content-Disposition": f'attachment; filename="{filename}.ics"',
+            "Cache-Control": "no-cache, no-store, must-revalidate",
+        },
+    )
+
+
+@router.get("/terms/{term_id}/makeup-sessions")
+def list_makeup_sessions(term_id: int, db: Session = Depends(get_db)):
+    get_term_or_404(db, term_id)
+    sessions = (
+        db.query(MakeUpSession)
+        .filter(MakeUpSession.term_id == term_id)
+        .order_by(MakeUpSession.makeup_date.desc(), MakeUpSession.session_id.desc())
+        .all()
+    )
+    return [serialize_makeup_session(s) for s in sessions]
+
+
+@router.post("/terms/{term_id}/makeup-sessions", status_code=201)
+def create_makeup_session(term_id: int, payload: MakeUpSessionCreate, db: Session = Depends(get_db)):
+    term = get_term_or_404(db, term_id)
+    if payload.makeup_date < term.start_date or payload.makeup_date > term.end_date:
+        raise HTTPException(status_code=422, detail="Make-up date must fall within the academic term dates.")
+
+    session = MakeUpSession(
+        term_id=term_id,
+        original_date=payload.original_date,
+        makeup_date=payload.makeup_date,
+        class_id=payload.class_id,
+        subject_id=payload.subject_id,
+        teacher_id=payload.teacher_id,
+        room_id=payload.room_id,
+        slot_id=payload.slot_id,
+        period_number=payload.period_number,
+        reason=payload.reason or "Compensatory lecture",
+        status="approved",
+        notes=payload.notes,
+    )
+    db.add(session)
+    db.commit()
+    db.refresh(session)
+    return serialize_makeup_session(session)
+
+
+@router.delete("/terms/{term_id}/makeup-sessions/{session_id}", status_code=204)
+def delete_makeup_session(term_id: int, session_id: int, db: Session = Depends(get_db)):
+    session = db.query(MakeUpSession).filter(
+        MakeUpSession.session_id == session_id,
+        MakeUpSession.term_id == term_id,
+    ).first()
+    if not session:
+        raise HTTPException(status_code=404, detail="Make-up session not found.")
+    db.delete(session)
+    db.commit()
+    return None
+
+
+@router.get("/terms/{term_id}/audit")
+def get_term_audit(term_id: int, db: Session = Depends(get_db)):
+    """Computes accreditation curriculum contact hours, syllabus pacing, and deficit health."""
+    from datetime import timedelta
+    from app.models.models import Class, Subject, Teacher, Timetable, TimeSlot
+    term = get_term_or_404(db, term_id)
+
+    events = db.query(CalendarEvent).filter(
+        CalendarEvent.term_id == term_id,
+        CalendarEvent.approval_status == "approved",
+    ).all()
+    working_days = set(json.loads(term.working_days_json or "[]"))
+
+    total_term_days = 0
+    working_days_count = 0
+    closure_days_count = 0
+    weekday_occurrences = {w: 0 for w in ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"]}
+    weekday_lost = {w: 0 for w in weekday_occurrences}
+
+    cur = term.start_date
+    while cur <= term.end_date:
+        total_term_days += 1
+        wname = cur.strftime("%A")
+        weekday_occurrences[wname] += 1
+        day_events = [e for e in events if e.start_date <= cur <= e.end_date]
+        is_override = any(e.is_working_day_override for e in day_events)
+        is_closed = any(e.is_closure for e in day_events) and not is_override
+        is_working = (wname in working_days or is_override) and not is_closed
+        if is_working:
+            working_days_count += 1
+        else:
+            if is_closed:
+                closure_days_count += 1
+                weekday_lost[wname] += 1
+        cur += timedelta(days=1)
+
+    subjects = db.query(Subject).all()
+    classes = {c.class_id: c for c in db.query(Class).all()}
+    teachers = {t.teacher_id: t for t in db.query(Teacher).all()}
+    slots = {s.slot_id: s for s in db.query(TimeSlot).all()}
+    timetable_rows = db.query(Timetable).all()
+    makeups = db.query(MakeUpSession).filter(MakeUpSession.term_id == term_id, MakeUpSession.status == "approved").all()
+
+    num_working_weekdays = max(len(working_days), 1)
+    effective_weeks = round(working_days_count / num_working_weekdays, 1)
+
+    subject_audits = []
+    for sub in subjects:
+        sub_rows = [r for r in timetable_rows if r.subject_id == sub.subject_id]
+        target_hours = sub.periods_per_week * 14
+
+        actual_sessions = 0
+        for r in sub_rows:
+            slot = slots.get(r.slot_id)
+            if not slot:
+                continue
+            day_name = slot.day
+            total_days = weekday_occurrences.get(day_name, 0)
+            lost_days = weekday_lost.get(day_name, 0)
+            actual_sessions += max(total_days - lost_days, 0)
+
+        sub_makeups = [m for m in makeups if m.subject_id == sub.subject_id]
+        compensated_hours = len(sub_makeups)
+        total_delivered = actual_sessions + compensated_hours
+        deficit = target_hours - total_delivered
+
+        if deficit <= 0:
+            health = "healthy"
+        elif deficit <= 2:
+            health = "minor_deficit"
+        else:
+            health = "critical_deficit"
+
+        cls_obj = classes.get(sub.class_id)
+        t_id = sub_rows[0].teacher_id if sub_rows else None
+        t_obj = teachers.get(t_id) if t_id else None
+
+        subject_audits.append({
+            "subject_id": sub.subject_id,
+            "subject_name": sub.subject_name,
+            "subject_type": sub.subject_type,
+            "class_id": sub.class_id,
+            "class_name": cls_obj.class_name if cls_obj else f"Class #{sub.class_id}",
+            "teacher_name": t_obj.teacher_name if t_obj else "Unassigned",
+            "periods_per_week": sub.periods_per_week,
+            "target_hours": target_hours,
+            "actual_hours": actual_sessions,
+            "compensated_hours": compensated_hours,
+            "total_delivered": total_delivered,
+            "deficit_hours": max(deficit, 0),
+            "surplus_hours": max(-deficit, 0),
+            "health_status": health,
+            "completion_percentage": min(round((total_delivered / target_hours) * 100, 1), 100) if target_hours > 0 else 100,
+        })
+
+    return {
+        "term": serialize_term(term),
+        "total_calendar_days": total_term_days,
+        "net_working_days": working_days_count,
+        "closure_days": closure_days_count,
+        "effective_teaching_weeks": effective_weeks,
+        "subject_audits": subject_audits,
+        "overall_health": "needs_attention" if any(s["health_status"] == "critical_deficit" for s in subject_audits) else "on_track",
     }
 
 
