@@ -3,6 +3,7 @@ import axios from 'axios'
 import UpcomingEventsModal from './UpcomingEventsModal'
 import ConfirmModal from './ConfirmModal'
 import { API_BASE } from '../lib/config'
+import { useRole } from '../context/RoleContext'
 
 const API = API_BASE
 const DEFAULT_TERM = {
@@ -79,6 +80,7 @@ const inputCls = {
 }
 
 export default function CalendarPage() {
+  const { isAdmin } = useRole()
   const [terms, setTerms] = useState([])
   const [selectedId, setSelectedId] = useState('')
   const [termForm, setTermForm] = useState(DEFAULT_TERM)
@@ -206,7 +208,8 @@ export default function CalendarPage() {
   async function loadEvents(termId = selectedId) {
     if (!termId) { setEvents([]); return }
     const response = await axios.get(`${API}/calendar/terms/${termId}/events`)
-    setEvents(response.data)
+    const list = response.data || []
+    setEvents(isAdmin ? list : list.filter(e => e.approval_status === 'approved'))
   }
 
   useEffect(() => {
@@ -221,7 +224,7 @@ export default function CalendarPage() {
           setSelectedId(String(chosen.term_id))
           const today = localDateKey(new Date())
           setCalendarMonth(today >= chosen.start_date && today <= chosen.end_date ? today.slice(0, 7) : chosen.start_date.slice(0, 7))
-        } else {
+        } else if (isAdmin) {
           setShowTermForm(true)
         }
       })
@@ -238,10 +241,14 @@ export default function CalendarPage() {
     if (!selectedId) { setEvents([]); return }
     let alive = true
     axios.get(`${API}/calendar/terms/${selectedId}/events`)
-      .then(response => { if (alive) setEvents(response.data) })
+      .then(response => {
+        if (!alive) return
+        const list = response.data || []
+        setEvents(isAdmin ? list : list.filter(e => e.approval_status === 'approved'))
+      })
       .catch(() => { if (alive) setError('Could not load calendar events for this term.') })
     return () => { alive = false }
-  }, [selectedId])
+  }, [selectedId, isAdmin])
 
   useEffect(() => {
     let alive = true
@@ -1224,32 +1231,38 @@ export default function CalendarPage() {
         <div className="cal-header-row">
           <div>
             <h1 className="cal-title">Academic Calendar</h1>
-            <p className="cal-subtitle">Manage semester dates, import institutional calendars, and review holidays. Approved closures trigger date-aware rescheduling automatically.</p>
+            <p className="cal-subtitle">
+              {isAdmin
+                ? 'Manage semester dates, import institutional calendars, and review holidays. Approved closures trigger date-aware rescheduling automatically.'
+                : 'View approved semester holidays, examination schedules, and upcoming institutional events.'}
+            </p>
           </div>
-          <div className="cal-header-actions">
-            <button
-              type="button"
-              className="cal-btn-generate"
-              onClick={() => optimizeAfterCalendarApproval('Academic Calendar')}
-              disabled={isOptimizing || !selectedTerm}
-              style={{ display: 'inline-flex', alignItems: 'center', gap: 7 }}
-              title="Run date-aware CP-SAT solver to schedule makeups for all approved holidays"
-            >
-              {isOptimizing ? (
-                <>
-                  <span style={{ width: 14, height: 14, border: '2px solid #fff', borderTopColor: 'transparent', borderRadius: '50%', display: 'inline-block', animation: 'spin 0.7s linear infinite' }} />
-                  Rescheduling...
-                </>
-              ) : (
-                <>
-                  <span>⚡</span> Optimize &amp; Reschedule
-                </>
-              )}
-            </button>
-            <button type="button" className="cal-btn-add" onClick={() => setShowEventForm(true)}>
-              <PlusIcon /> Add event
-            </button>
-          </div>
+          {isAdmin && (
+            <div className="cal-header-actions">
+              <button
+                type="button"
+                className="cal-btn-generate"
+                onClick={() => optimizeAfterCalendarApproval('Academic Calendar')}
+                disabled={isOptimizing || !selectedTerm}
+                style={{ display: 'inline-flex', alignItems: 'center', gap: 7 }}
+                title="Run date-aware CP-SAT solver to schedule makeups for all approved holidays"
+              >
+                {isOptimizing ? (
+                  <>
+                    <span style={{ width: 14, height: 14, border: '2px solid #fff', borderTopColor: 'transparent', borderRadius: '50%', display: 'inline-block', animation: 'spin 0.7s linear infinite' }} />
+                    Rescheduling...
+                  </>
+                ) : (
+                  <>
+                    <span>⚡</span> Optimize &amp; Reschedule
+                  </>
+                )}
+              </button>
+              <button type="button" className="cal-btn-add" onClick={() => setShowEventForm(true)}>
+                <PlusIcon /> Add event
+              </button>
+            </div>
+          )}
         </div>
 
         {rescheduleReport?.unresolved_sessions?.length > 0 && (
@@ -1405,8 +1418,10 @@ export default function CalendarPage() {
           </div>
         </div>
 
-        {/* ─── Import Section ─── */}
-        <div className="cal-import-card">
+        {/* ─── Import Section (Admin only) ─── */}
+        {isAdmin && (
+          <>
+            <div className="cal-import-card">
           <div className="cal-import-left">
             <div className="cal-import-icon-box">
               <UploadIcon />
@@ -1511,6 +1526,8 @@ export default function CalendarPage() {
             <TrashIcon /> Delete semester
           </button>
         </div>
+          </>
+        )}
 
         {/* Notices */}
         {notice && (
@@ -1687,7 +1704,7 @@ export default function CalendarPage() {
                         </div>
                         <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
                           <span className={`cal-badge-status ${evt.approval_status}`}>{evt.approval_status}</span>
-                          {evt.approval_status === 'pending' && (
+                          {isAdmin && evt.approval_status === 'pending' && (
                             <button
                               type="button"
                               onClick={() => approveImportedEvent(evt)}
@@ -1696,20 +1713,24 @@ export default function CalendarPage() {
                               Approve
                             </button>
                           )}
-                          <button
-                            type="button"
-                            onClick={() => openEditEvent(evt)}
-                            style={{ border: '1px solid #bfdbfe', background: '#eff6ff', color: '#1d4ed8', borderRadius: 6, padding: '5px 10px', fontSize: 11.5, fontWeight: 600, cursor: 'pointer' }}
-                          >
-                            Edit
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => setEventToDeleteInPage(evt)}
-                            style={{ border: '1px solid #fecaca', background: '#fef2f2', color: '#dc2626', borderRadius: 6, padding: '5px 10px', fontSize: 11.5, fontWeight: 600, cursor: 'pointer' }}
-                          >
-                            Delete
-                          </button>
+                          {isAdmin && (
+                            <button
+                              type="button"
+                              onClick={() => openEditEvent(evt)}
+                              style={{ border: '1px solid #bfdbfe', background: '#eff6ff', color: '#1d4ed8', borderRadius: 6, padding: '5px 10px', fontSize: 11.5, fontWeight: 600, cursor: 'pointer' }}
+                            >
+                              Edit
+                            </button>
+                          )}
+                          {isAdmin && (
+                            <button
+                              type="button"
+                              onClick={() => setEventToDeleteInPage(evt)}
+                              style={{ border: '1px solid #fecaca', background: '#fef2f2', color: '#dc2626', borderRadius: 6, padding: '5px 10px', fontSize: 11.5, fontWeight: 600, cursor: 'pointer' }}
+                            >
+                              Delete
+                            </button>
+                          )}
                         </div>
                       </div>
                     ))}
@@ -2110,14 +2131,15 @@ export default function CalendarPage() {
       <UpcomingEventsModal
         isOpen={showAllEventsModal}
         onClose={() => setShowAllEventsModal(false)}
-        events={events}
+        events={isAdmin ? events : events.filter(e => e.approval_status === 'approved')}
         selectedTerm={selectedTerm}
-        onApproveEvent={approveImportedEvent}
-        onDeleteEvent={removeEvent}
-        onEventUpdated={async () => {
+        readOnly={!isAdmin}
+        onApproveEvent={isAdmin ? approveImportedEvent : undefined}
+        onDeleteEvent={isAdmin ? removeEvent : undefined}
+        onEventUpdated={isAdmin ? async () => {
           await loadEvents(selectedTerm?.term_id)
-        }}
-        onOpenAddEvent={() => {
+        } : undefined}
+        onOpenAddEvent={isAdmin ? () => {
           setEditingEvent(null)
           setEventForm({
             title: '', event_type: 'holiday', start_date: '', end_date: '',
@@ -2125,7 +2147,7 @@ export default function CalendarPage() {
             preferred_replacement_date: '', preferred_replacement_period: ''
           })
           setShowEventForm(true)
-        }}
+        } : undefined}
       />
 
       {/* ─── Confirmation Modal for Deleting Events on Calendar Page ─── */}

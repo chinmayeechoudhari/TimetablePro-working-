@@ -1,6 +1,8 @@
 import { useState, useEffect, useMemo, useRef } from 'react'
+import { useNavigate } from 'react-router-dom'
 import axios from 'axios'
 import SubjectTypeBadge from './SubjectTypeBadge'
+import { useRole } from '../context/RoleContext'
 
 import { API_BASE } from '../lib/config'
 const BASE = API_BASE
@@ -149,6 +151,8 @@ function getSemesterWeeks(startDateStr, endDateStr) {
 }
 
 export default function TimetableGrid() {
+  const navigate = useNavigate()
+  const { session, isAdmin, isTeacher, isStudent } = useRole()
   const [timetable, setTimetable] = useState([])
   const [legacyTimetable, setLegacyTimetable] = useState([])
   const [semesterVersion, setSemesterVersion] = useState(null)
@@ -218,10 +222,24 @@ export default function TimetableGrid() {
       .then(response => {
         if (!alive) return
         const versions = response.data || []
+        const publishedVer = versions.find(v => v.status === 'published')
+        if (!isAdmin) {
+          setVersionsList(publishedVer ? [publishedVer] : [])
+          if (publishedVer) {
+            setSemesterVersion(publishedVer)
+            setTimetable((publishedVer.sessions || []).map(session => ({
+              ...session,
+              session_date: session.date || session.session_date,
+            })))
+          } else {
+            setSemesterVersion(null)
+            setTimetable([])
+          }
+          return
+        }
         setVersionsList(versions)
         // Prefer version with makeups, or published version, or latest version
         const withMakeups = versions.find(v => (v.sessions || []).some(s => s.outcome_note || s.original_session_id || s.is_makeup))
-        const publishedVer = versions.find(v => v.status === 'published')
         const chosen = withMakeups || publishedVer || versions[0] || null
         if (chosen) {
           setSemesterVersion(chosen)
@@ -351,22 +369,36 @@ export default function TimetableGrid() {
           ])
           approvedEvents = (eventsRes.data || []).filter(item => item.approval_status === 'approved')
           const versList = versRes.data || []
-          setVersionsList(versList)
-          if (versList.length > 0) {
-            const withMakeups = versList.find(v => (v.sessions || []).some(s => s.outcome_note || s.original_session_id || s.is_makeup))
-            const publishedVer = versList.find(v => v.status === 'published')
-            activeVersion = withMakeups || publishedVer || versList[0]
-            activeSessions = (activeVersion.sessions || []).map(session => ({
-              ...session,
-              session_date: session.date || session.session_date,
-            }))
+          const publishedVer = versList.find(v => v.status === 'published')
+          if (!isAdmin) {
+            setVersionsList(publishedVer ? [publishedVer] : [])
+            if (publishedVer) {
+              activeVersion = publishedVer
+              activeSessions = (publishedVer.sessions || []).map(session => ({
+                ...session,
+                session_date: session.date || session.session_date,
+              }))
+            } else {
+              activeVersion = null
+              activeSessions = []
+            }
+          } else {
+            setVersionsList(versList)
+            if (versList.length > 0) {
+              const withMakeups = versList.find(v => (v.sessions || []).some(s => s.outcome_note || s.original_session_id || s.is_makeup))
+              activeVersion = withMakeups || publishedVer || versList[0]
+              activeSessions = (activeVersion.sessions || []).map(session => ({
+                ...session,
+                session_date: session.date || session.session_date,
+              }))
+            }
           }
         } catch (e) {
           console.error("Error loading semester versions in fetchAll:", e)
         }
       }
 
-      setLegacyTimetable(ttRes.data)
+      setLegacyTimetable(isAdmin ? ttRes.data : [])
       setTimetable(activeSessions)
       setSemesterVersion(activeVersion)
       setCalendarEvents(approvedEvents)
@@ -376,7 +408,15 @@ export default function TimetableGrid() {
       setAllClasses(validClasses); setAllTeachers(tRes.data); setAllRooms(rRes.data)
       setSlots(slRes.data)
 
-      if (validClasses.length > 0) {
+      if (isTeacher && session?.teacherId) {
+        setView('teacher')
+        setSelected(Number(session.teacherId))
+      } else if (isStudent && session?.classId) {
+        setView('class')
+        setSelDept(session.department || '')
+        setSelYear(session.yearOfStudy || null)
+        setSelected(Number(session.classId))
+      } else if (validClasses.length > 0) {
         const first = validClasses[0]
         const parsed = parseClassName(first.class_name)
         setSelDept(parsed.dept)
@@ -688,8 +728,12 @@ export default function TimetableGrid() {
         <div className="empty-icon">
           <Icon name="calendarOff" size={27} />
         </div>
-        <h3>No timetable generated yet</h3>
-        <p>Go to the Generate page and run the solver first.</p>
+        <h3>{isAdmin ? 'No timetable generated yet' : 'No published timetable available yet'}</h3>
+        <p>
+          {isAdmin
+            ? 'Go to the Generate page and run the solver first.'
+            : 'The administrator has not published an official timetable for the active semester yet.'}
+        </p>
       </div>
       <style>{loadingStyles}</style>
     </div>
@@ -720,10 +764,26 @@ export default function TimetableGrid() {
           </div>
 
           <div>
-            <div className="eyebrow">ACADEMIC SCHEDULING</div>
-            <h1>Timetable</h1>
-            <div className="hero-subtitle">Generated Schedule</div>
-            <p>Browse the generated schedule by class, teacher, or room.</p>
+            <div className="eyebrow">
+              {isTeacher ? 'FACULTY WORKSPACE' : isStudent ? 'STUDENT PORTAL' : 'ACADEMIC SCHEDULING'}
+            </div>
+            <h1>
+              {isTeacher ? 'My Timetable' : isStudent ? 'Class Timetable' : 'Timetable'}
+            </h1>
+            <div className="hero-subtitle">
+              {isTeacher
+                ? `Published Schedule · ${session?.teacherName || 'Faculty'}`
+                : isStudent
+                  ? `Published Schedule · ${session?.className || session?.label || 'Division'}`
+                  : 'Generated Schedule'}
+            </div>
+            <p>
+              {isTeacher
+                ? 'Your official published teaching schedule, room assignments, and calendar updates.'
+                : isStudent
+                  ? 'Your official published class schedule, classroom locations, and approved holidays.'
+                  : 'Browse the generated schedule by class, teacher, or room.'}
+            </p>
             <div style={{ marginTop: 8, fontSize: 13, fontWeight: 650, color: '#1d4ed8' }}>
               Today: {today.toLocaleDateString('en-IN', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' })}
             </div>
@@ -742,11 +802,13 @@ export default function TimetableGrid() {
             <Icon name="download" size={16} />
             Export current view
           </button>
-          <button type="button" className="primary-button" onClick={handleExportAll}>
-            <Icon name="printer" size={16} />
-            Export all views
-          </button>
-          <button type="button" className="secondary-action" onClick={() => { window.location.href = '/calendar' }}>
+          {isAdmin && (
+            <button type="button" className="primary-button" onClick={handleExportAll}>
+              <Icon name="printer" size={16} />
+              Export all views
+            </button>
+          )}
+          <button type="button" className="secondary-action" onClick={() => navigate('/calendar')}>
             <Icon name="calendar" size={16} />
             Open academic calendar
           </button>
@@ -900,7 +962,7 @@ export default function TimetableGrid() {
                   Active: v{semesterVersion.version_number} · {semesterVersion.status.toUpperCase()}
                 </span>
 
-                {versionsList.length > 1 && (
+                {isAdmin && versionsList.length > 1 && (
                   <select
                     aria-label="Switch Timetable Version"
                     value={semesterVersion.version_id}
@@ -928,7 +990,7 @@ export default function TimetableGrid() {
                   </select>
                 )}
 
-                {semesterVersion.status === 'draft' && (
+                {isAdmin && semesterVersion.status === 'draft' && (
                   <>
                     <button
                       type="button"
@@ -1012,27 +1074,29 @@ export default function TimetableGrid() {
             </div>
           </div>
 
-          <div className="view-tabs no-print">
-            {[
-              { key: 'class', label: 'Class-wise', icon: 'grid' },
-              { key: 'teacher', label: 'Teacher-wise', icon: 'user' },
-              { key: 'room', label: 'Room-wise', icon: 'door' },
-            ].map(v => (
-              <button
-                key={v.key}
-                type="button"
-                className={`view-tab ${view === v.key ? 'active' : ''}`}
-                onClick={() => switchView(v.key)}
-              >
-                <Icon name={v.icon} size={14} />
-                {v.label}
-              </button>
-            ))}
-          </div>
+          {isAdmin && (
+            <div className="view-tabs no-print">
+              {[
+                { key: 'class', label: 'Class-wise', icon: 'grid' },
+                { key: 'teacher', label: 'Teacher-wise', icon: 'user' },
+                { key: 'room', label: 'Room-wise', icon: 'door' },
+              ].map(v => (
+                <button
+                  key={v.key}
+                  type="button"
+                  className={`view-tab ${view === v.key ? 'active' : ''}`}
+                  onClick={() => switchView(v.key)}
+                >
+                  <Icon name={v.icon} size={14} />
+                  {v.label}
+                </button>
+              ))}
+            </div>
+          )}
         </div>
 
-        {/* ── Class hierarchical drill-down ── */}
-        {view === 'class' && (
+        {/* ── Class hierarchical drill-down (Admin only) ── */}
+        {isAdmin && view === 'class' && (
           <div className="class-drill-down no-print">
 
             {/* Level 1 – Departments */}
@@ -1102,8 +1166,8 @@ export default function TimetableGrid() {
           </div>
         )}
 
-        {/* Teacher / Room flat chips */}
-        {view !== 'class' && (
+        {/* Teacher / Room flat chips (Admin only) */}
+        {isAdmin && view !== 'class' && (
           <div className="filter-chip-row no-print">
             {filterOptions().map(opt => (
               <button

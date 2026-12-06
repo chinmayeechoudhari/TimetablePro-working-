@@ -1,9 +1,10 @@
-import { useState, lazy, Suspense } from 'react'
-import { BrowserRouter, Routes, Route } from 'react-router-dom'
+import { lazy, Suspense } from 'react'
+import { BrowserRouter, Routes, Route, Navigate, useNavigate } from 'react-router-dom'
 import Navbar from './components/Navbar'
 import LandingScreen from './components/LandingScreen'
 import StatusDashboard from './components/StatusDashboard.jsx'
 import ChatBubble from './components/ChatBubble.jsx'
+import { RoleProvider, useRole } from './context/RoleContext.jsx'
 
 // Lazy-load non-dashboard routes to keep initial bundle small and fast
 const RoomForm = lazy(() => import('./components/RoomForm.jsx'))
@@ -30,35 +31,64 @@ function AcademicStructurePage() {
   )
 }
 
-export default function App() {
-  const [enteredApp, setEnteredApp] = useState(false)
+function RoleGate({ allowedRoles, children }) {
+  const { role } = useRole()
+  if (!role || !allowedRoles.includes(role)) {
+    return <Navigate to="/timetable" replace />
+  }
+  return children
+}
+
+function AppShell() {
+  const { isAuthenticated, isAdmin, enterRole } = useRole()
+  const navigate = useNavigate()
+
+  function handleEnter(roleSession) {
+    enterRole(roleSession)
+    if (roleSession.role === 'teacher' || roleSession.role === 'student') {
+      navigate('/timetable', { replace: true })
+    } else {
+      navigate('/', { replace: true })
+    }
+  }
 
   return (
-    <BrowserRouter>
-      {!enteredApp && <LandingScreen onEnter={() => setEnteredApp(true)} />}
-      <div style={{ display:'flex', height:'100vh', width:'100%', overflow:'hidden', background:'var(--bg-page)', fontFamily:"'Inter','Segoe UI',sans-serif", opacity:enteredApp?1:0, transition:'opacity .4s ease' }}>
+    <>
+      {!isAuthenticated && <LandingScreen onEnter={handleEnter} />}
+      <div style={{ display: 'flex', height: '100vh', width: '100%', overflow: 'hidden', background: 'var(--bg-page)', fontFamily: "'Inter','Segoe UI',sans-serif", opacity: isAuthenticated ? 1 : 0, transition: 'opacity .4s ease' }}>
         <Navbar />
-        <div className="app-main-scroll" style={{ flex:1, height:'100vh', overflowY:'auto', overflowX:'hidden', background:'var(--bg-page)' }}>
+        <div className="app-main-scroll" style={{ flex: 1, height: '100vh', overflowY: 'auto', overflowX: 'hidden', background: 'var(--bg-page)' }}>
           <ErrorBoundary>
             <Suspense fallback={<RouteSkeleton />}>
               <Routes>
-                <Route path="/" element={<StatusDashboard />} />
-                <Route path="/academic-structure" element={<AcademicStructurePage />} />
-                <Route path="/subjects" element={<AcademicSubjects />} />
-                <Route path="/faculty-assignments" element={<FacultyAssignments />} />
-                <Route path="/rooms" element={<RoomForm />} />
-                <Route path="/timeslots" element={<TimeSlotForm />} />
-                <Route path="/teacher-availability" element={<TeacherAvailabilityForm />} />
-                <Route path="/constraints" element={<ConstraintsPage />} />
-                <Route path="/generate" element={<GenerateTimetable />} />
-                <Route path="/timetable" element={<TimetableGrid />} />
-                <Route path="/calendar" element={<CalendarPage />} />
+                <Route path="/" element={<RoleGate allowedRoles={['admin']}><StatusDashboard /></RoleGate>} />
+                <Route path="/academic-structure" element={<RoleGate allowedRoles={['admin']}><AcademicStructurePage /></RoleGate>} />
+                <Route path="/subjects" element={<RoleGate allowedRoles={['admin']}><AcademicSubjects /></RoleGate>} />
+                <Route path="/faculty-assignments" element={<RoleGate allowedRoles={['admin']}><FacultyAssignments /></RoleGate>} />
+                <Route path="/rooms" element={<RoleGate allowedRoles={['admin']}><RoomForm /></RoleGate>} />
+                <Route path="/timeslots" element={<RoleGate allowedRoles={['admin']}><TimeSlotForm /></RoleGate>} />
+                <Route path="/teacher-availability" element={<RoleGate allowedRoles={['admin', 'teacher']}><TeacherAvailabilityForm /></RoleGate>} />
+                <Route path="/constraints" element={<RoleGate allowedRoles={['admin']}><ConstraintsPage /></RoleGate>} />
+                <Route path="/generate" element={<RoleGate allowedRoles={['admin']}><GenerateTimetable /></RoleGate>} />
+                <Route path="/timetable" element={<RoleGate allowedRoles={['admin', 'teacher', 'student']}><TimetableGrid /></RoleGate>} />
+                <Route path="/calendar" element={<RoleGate allowedRoles={['admin', 'teacher', 'student']}><CalendarPage /></RoleGate>} />
+                <Route path="*" element={<Navigate to={isAdmin ? '/' : '/timetable'} replace />} />
               </Routes>
             </Suspense>
           </ErrorBoundary>
         </div>
       </div>
-      <ChatBubble />
-    </BrowserRouter>
+      {isAdmin && <ChatBubble />}
+    </>
+  )
+}
+
+export default function App() {
+  return (
+    <RoleProvider>
+      <BrowserRouter>
+        <AppShell />
+      </BrowserRouter>
+    </RoleProvider>
   )
 }

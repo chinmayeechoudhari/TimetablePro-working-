@@ -78,6 +78,7 @@ export default function UpcomingEventsModal({
   onClose,
   events = [],
   selectedTerm,
+  readOnly = false,
   onApproveEvent,
   onDeleteEvent,
   onOpenAddEvent,
@@ -886,7 +887,7 @@ export default function UpcomingEventsModal({
                                 {isPending ? '⏳ Pending Review' : '✓ Approved'}
                               </span>
 
-                              {isPending && onApproveEvent && (
+                              {!readOnly && isPending && onApproveEvent && (
                                 <button
                                   type="button"
                                   className="cal-em-action-btn-approve"
@@ -900,36 +901,40 @@ export default function UpcomingEventsModal({
                                 </button>
                               )}
 
-                              <button
-                                type="button"
-                                className="cal-em-action-btn-edit"
-                                onClick={(e) => {
-                                  e.stopPropagation()
-                                  handleStartEdit(evt)
-                                }}
-                                title="Edit event details (dates, type, closure, approval status)"
-                              >
-                                <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
-                                  <path d="M17 3a2.85 2.83 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5Z" />
-                                </svg>
-                                <span>Edit</span>
-                              </button>
+                              {!readOnly && (
+                                <button
+                                  type="button"
+                                  className="cal-em-action-btn-edit"
+                                  onClick={(e) => {
+                                    e.stopPropagation()
+                                    handleStartEdit(evt)
+                                  }}
+                                  title="Edit event details (dates, type, closure, approval status)"
+                                >
+                                  <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
+                                    <path d="M17 3a2.85 2.83 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5Z" />
+                                  </svg>
+                                  <span>Edit</span>
+                                </button>
+                              )}
 
-                              <button
-                                type="button"
-                                className="cal-em-action-btn-delete"
-                                onClick={(e) => {
-                                  e.stopPropagation()
-                                  setEventToDelete(evt)
-                                }}
-                                title="Delete this event"
-                              >
-                                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
-                                  <polyline points="3 6 5 6 21 6" />
-                                  <path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2" />
-                                </svg>
-                                <span>Delete</span>
-                              </button>
+                              {!readOnly && (
+                                <button
+                                  type="button"
+                                  className="cal-em-action-btn-delete"
+                                  onClick={(e) => {
+                                    e.stopPropagation()
+                                    setEventToDelete(evt)
+                                  }}
+                                  title="Delete this event"
+                                >
+                                  <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
+                                    <polyline points="3 6 5 6 21 6" />
+                                    <path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2" />
+                                  </svg>
+                                  <span>Delete</span>
+                                </button>
+                              )}
                             </div>
                           </div>
                         )

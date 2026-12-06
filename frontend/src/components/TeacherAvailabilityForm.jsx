@@ -1,5 +1,6 @@
 ﻿import { useState, useEffect } from 'react'
 import axios from 'axios'
+import { useRole } from '../context/RoleContext'
 
 import { API_BASE } from '../lib/config'
 const BASE = API_BASE
@@ -128,6 +129,7 @@ function getInitials(name) {
 }
 
 export default function TeacherAvailabilityForm() {
+  const { session, isTeacher } = useRole()
   const [teachers, setTeachers] = useState([])
   const [slots, setSlots] = useState([])
   const [records, setRecords] = useState([])
@@ -167,7 +169,11 @@ export default function TeacherAvailabilityForm() {
       const subMap = {}
       subRes.data.forEach(s => { subMap[s.subject_id] = s.subject_name })
       setSubjects(subMap)
-      if (tRes.data.length > 0 && !teacherId) setTeacherId(String(tRes.data[0].teacher_id))
+      if (isTeacher && session?.teacherId) {
+        setTeacherId(String(session.teacherId))
+      } else if (tRes.data.length > 0 && !teacherId) {
+        setTeacherId(String(tRes.data[0].teacher_id))
+      }
     } catch {
       setError('Could not load data. Make sure the backend is running.')
     }
@@ -369,8 +375,9 @@ export default function TeacherAvailabilityForm() {
                 : 'Regenerate the timetable to apply these changes'}
             </strong>
             <span>
-              Go to <strong>Generate</strong> and re-run the solver — it will automatically
-              assign a replacement teacher for any conflicting slots.
+              {isTeacher
+                ? 'Your availability changes are saved directly for the next administrator solver run.'
+                : <>Go to <strong>Generate</strong> and re-run the solver — it will automatically assign a replacement teacher for any conflicting slots.</>}
             </span>
           </div>
         </div>
@@ -389,22 +396,28 @@ export default function TeacherAvailabilityForm() {
           </div>
 
           <div className="switcher-text">
-            <div className="switcher-label">ACTIVE TEACHER</div>
+            <div className="switcher-label">{isTeacher ? 'MY AVAILABILITY' : 'ACTIVE TEACHER'}</div>
 
-            <div className="select-shell">
-              <select
-                value={teacherId}
-                onChange={e => { setTeacherId(e.target.value); setMessage(''); setError('') }}
-              >
-                <option value="">— Select a teacher —</option>
-                {teachers.map(t => (
-                  <option key={t.teacher_id} value={t.teacher_id}>{t.teacher_name}</option>
-                ))}
-              </select>
-              <span className="select-chevron">
-                <Icon name="chevronDown" size={16} />
-              </span>
-            </div>
+            {isTeacher ? (
+              <div style={{ fontSize: 16, fontWeight: 750, color: 'var(--text-main, #0f172a)', marginTop: 2 }}>
+                {getTeacherName(teacherId)}
+              </div>
+            ) : (
+              <div className="select-shell">
+                <select
+                  value={teacherId}
+                  onChange={e => { setTeacherId(e.target.value); setMessage(''); setError('') }}
+                >
+                  <option value="">— Select a teacher —</option>
+                  {teachers.map(t => (
+                    <option key={t.teacher_id} value={t.teacher_id}>{t.teacher_name}</option>
+                  ))}
+                </select>
+                <span className="select-chevron">
+                  <Icon name="chevronDown" size={16} />
+                </span>
+              </div>
+            )}
           </div>
         </div>
 

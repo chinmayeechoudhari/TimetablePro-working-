@@ -1,4 +1,5 @@
 import { Link, useLocation } from 'react-router-dom'
+import { useRole } from '../context/RoleContext'
 
 const icon = (path) => (
   <svg
@@ -110,6 +111,36 @@ const groups = [
 
 export default function Navbar() {
   const location = useLocation()
+  const { session, role, isTeacher, isStudent, exitRole } = useRole()
+
+  const visibleGroups = isTeacher
+    ? [
+        {
+          section: 'FACULTY WORKSPACE',
+          items: [
+            { to: '/timetable', label: 'My Timetable', icon: Icons.timetable },
+            { to: '/teacher-availability', label: 'My Availability', icon: Icons.availability },
+            { to: '/calendar', label: 'Academic Calendar', icon: Icons.calendar },
+          ],
+        },
+      ]
+    : isStudent
+      ? [
+          {
+            section: 'STUDENT PORTAL',
+            items: [
+              { to: '/timetable', label: 'Class Timetable', icon: Icons.timetable },
+              { to: '/calendar', label: 'Academic Calendar', icon: Icons.calendar },
+            ],
+          },
+        ]
+      : groups
+
+  const roleMeta = role === 'teacher'
+    ? { badge: 'Teacher Mode', color: '#7c3aed', bg: 'rgba(124, 58, 237, 0.1)', detail: session?.teacherName || 'Faculty' }
+    : role === 'student'
+      ? { badge: 'Student Mode', color: '#059669', bg: 'rgba(5, 150, 105, 0.1)', detail: session?.className || session?.label || 'Division' }
+      : { badge: 'Admin Mode', color: '#2563eb', bg: 'rgba(37, 99, 235, 0.1)', detail: 'Full Access' }
 
   return (
     <>
@@ -207,7 +238,7 @@ export default function Navbar() {
         </div>
 
         <div className="nav-sidebar-scroll" style={{ flex: 1, padding: '14px 10px', overflowY: 'auto' }}>
-          {groups.map((g) => (
+          {visibleGroups.map((g) => (
             <div key={g.section} style={{ marginBottom: 18 }}>
               <div className="nav-section-label">{g.section}</div>
               {g.items.map((item) => {
@@ -241,6 +272,9 @@ export default function Navbar() {
           style={{
             padding: '14px 12px 18px',
             borderTop: '1px solid var(--sidebar-border)',
+            display: 'flex',
+            flexDirection: 'column',
+            gap: 10,
           }}
         >
           <div
@@ -251,13 +285,60 @@ export default function Navbar() {
               padding: 11,
             }}
           >
-            <b style={{ fontSize: 12, color: 'var(--status-text)' }}>
-              ● System ready
-            </b>
-            <div style={{ fontSize: 11, color: 'var(--status-sub)', marginTop: 3 }}>
-              Academic workflow enabled
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6 }}>
+              <span style={{
+                fontSize: 10.5,
+                fontWeight: 750,
+                padding: '2px 8px',
+                borderRadius: 999,
+                background: roleMeta.bg,
+                color: roleMeta.color,
+              }}>
+                ● {roleMeta.badge}
+              </span>
+            </div>
+            <div style={{
+              fontSize: 12,
+              fontWeight: 700,
+              color: 'var(--status-text)',
+              marginTop: 6,
+              whiteSpace: 'nowrap',
+              overflow: 'hidden',
+              textOverflow: 'ellipsis',
+            }} title={roleMeta.detail}>
+              {roleMeta.detail}
             </div>
           </div>
+
+          <button
+            type="button"
+            onClick={exitRole}
+            style={{
+              width: '100%',
+              padding: '8px 12px',
+              borderRadius: 9,
+              border: '1px solid var(--sidebar-border)',
+              background: 'transparent',
+              color: 'var(--sidebar-text)',
+              fontSize: 12,
+              fontWeight: 650,
+              cursor: 'pointer',
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              gap: 6,
+              transition: 'background 0.15s ease',
+            }}
+            onMouseOver={e => { e.currentTarget.style.background = 'var(--nav-hover-bg, rgba(148,163,184,0.12))' }}
+            onMouseOut={e => { e.currentTarget.style.background = 'transparent' }}
+          >
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+              <path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4" />
+              <polyline points="16 17 21 12 16 7" />
+              <line x1="21" y1="12" x2="9" y2="12" />
+            </svg>
+            <span>Switch Mode</span>
+          </button>
         </div>
       </aside>
     </>

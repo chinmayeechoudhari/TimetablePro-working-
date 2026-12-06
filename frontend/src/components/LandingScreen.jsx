@@ -1,4 +1,7 @@
-import { useState, useEffect, useRef } from 'react'
+import { useState, useEffect, useRef, useMemo } from 'react'
+import axios from 'axios'
+import { API_BASE } from '../lib/config'
+import { ROLE_PINS } from '../context/RoleContext'
 
 /* ─── Floating Icon Bubble on Orbit with Interactive Cursor Reaction ─── */
 function OrbitBubble({ icon, xFactor, yFactor, orbitVar = 'var(--orbit-r2)', delay = 0, duration = '5s', mousePos }) {
@@ -11,7 +14,6 @@ function OrbitBubble({ icon, xFactor, yFactor, orbitVar = 'var(--orbit-r2)', del
     return () => clearTimeout(t)
   }, [delay])
 
-  // Mouse proximity shift reaction
   useEffect(() => {
     if (mousePos.x === null || !bubbleRef.current) {
       setOffset({ x: 0, y: 0 })
@@ -24,14 +26,14 @@ function OrbitBubble({ icon, xFactor, yFactor, orbitVar = 'var(--orbit-r2)', del
     const dx = mousePos.x - bubbleX
     const dy = mousePos.y - bubbleY
     const dist = Math.sqrt(dx * dx + dy * dy)
-    const threshold = 220 // influence radius in pixels
+    const threshold = 220
 
     if (dist < threshold && dist > 0) {
       const force = Math.pow(1 - dist / threshold, 1.5)
-      // Smoothly push bubble away from cursor
-      const pushX = -(dx / dist) * force * 26
-      const pushY = -(dy / dist) * force * 26
-      setOffset({ x: pushX, y: pushY })
+      setOffset({
+        x: -(dx / dist) * force * 26,
+        y: -(dy / dist) * force * 26,
+      })
     } else {
       setOffset({ x: 0, y: 0 })
     }
@@ -160,12 +162,53 @@ const LogoIcon = () => (
   </svg>
 )
 
+const AdminBadgeIcon = () => (
+  <svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+    <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10Z" />
+    <path d="m9 12 2 2 4-4" />
+  </svg>
+)
+
+const TeacherBadgeIcon = () => (
+  <svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+    <path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2" />
+    <circle cx="9" cy="7" r="4" />
+    <path d="M22 21v-2a4 4 0 0 0-3-3.87" />
+    <path d="M16 3.13a4 4 0 0 1 0 7.75" />
+  </svg>
+)
+
+const StudentBadgeIcon = () => (
+  <svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+    <path d="M22 10v6M2 10l10-5 10 5-10 5z" />
+    <path d="M6 12v5c0 2 6 3 6 3s6-1 6-3v-5" />
+  </svg>
+)
+
+const yearLabel = y => ({ 1: '1st Year', 2: '2nd Year', 3: '3rd Year', 4: '4th Year' }[y] || `${y}th Year`)
+
 export default function LandingScreen({ onEnter }) {
   const [visible, setVisible] = useState(false)
   const [btnVisible, setBtnVisible] = useState(false)
+  const [step, setStep] = useState('welcome') // 'welcome' | 'roles'
   const [exiting, setExiting] = useState(false)
   const [mousePos, setMousePos] = useState({ x: null, y: null })
   const [isCenterHovered, setIsCenterHovered] = useState(false)
+
+  // Role selection & auth state
+  const [selectedRole, setSelectedRole] = useState(null) // 'admin' | 'teacher' | 'student' | null
+  const [pin, setPin] = useState('')
+  const [authError, setAuthError] = useState('')
+  const [shakeCard, setShakeCard] = useState(false)
+
+  // Directory data for Teacher & Student selectors
+  const [teachers, setTeachers] = useState([])
+  const [selectedTeacherId, setSelectedTeacherId] = useState('')
+  const [classes, setClasses] = useState([])
+  const [selectedDept, setSelectedDept] = useState('')
+  const [selectedYear, setSelectedYear] = useState('')
+  const [selectedClassId, setSelectedClassId] = useState('')
+  const [loadingDirectory, setLoadingDirectory] = useState(false)
 
   useEffect(() => {
     const t1 = setTimeout(() => setVisible(true), 150)
@@ -173,29 +216,138 @@ export default function LandingScreen({ onEnter }) {
     return () => { clearTimeout(t1); clearTimeout(t2) }
   }, [])
 
+  // Fetch teachers and classes when entering role selection
   useEffect(() => {
-    function onKey(e) { if (e.key === 'Enter') handleEnter() }
+    if (step !== 'roles') return
+    let alive = true
+    setLoadingDirectory(true)
+    Promise.allSettled([
+      axios.get(`${API_BASE}/teachers`),
+      axios.get(`${API_BASE}/classes`),
+    ]).then(([tRes, cRes]) => {
+      if (!alive) return
+      if (tRes.status === 'fulfilled') {
+        const list = (tRes.value.data || []).sort((a, b) => a.teacher_name.localeCompare(b.teacher_name))
+        setTeachers(list)
+        if (list.length > 0 && !selectedTeacherId) setSelectedTeacherId(String(list[0].teacher_id))
+      }
+      if (cRes.status === 'fulfilled') {
+        const cList = cRes.value.data || []
+        setClasses(cList)
+        const firstValid = cList.find(c => c.department) || cList[0]
+        if (firstValid) {
+          setSelectedDept(firstValid.department || '')
+          setSelectedYear(firstValid.year_of_study ? String(firstValid.year_of_study) : '')
+          setSelectedClassId(String(firstValid.class_id))
+        }
+      }
+    }).finally(() => {
+      if (alive) setLoadingDirectory(false)
+    })
+    return () => { alive = false }
+  }, [step])
+
+  useEffect(() => {
+    function onKey(e) {
+      if (e.key === 'Enter' && step === 'welcome') {
+        setStep('roles')
+      }
+    }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [])
+  }, [step])
+
+  // Cascading student options
+  const departments = useMemo(() => {
+    const set = new Set(classes.map(c => c.department).filter(Boolean))
+    return Array.from(set).sort()
+  }, [classes])
+
+  const yearsForDept = useMemo(() => {
+    const filtered = selectedDept ? classes.filter(c => c.department === selectedDept) : classes
+    const set = new Set(filtered.map(c => c.year_of_study).filter(Boolean))
+    return Array.from(set).sort((a, b) => a - b)
+  }, [classes, selectedDept])
+
+  const divisionsForDeptYear = useMemo(() => {
+    return classes.filter(c => {
+      if (selectedDept && c.department !== selectedDept) return false
+      if (selectedYear && String(c.year_of_study) !== String(selectedYear)) return false
+      return true
+    }).sort((a, b) => (a.division || a.class_name || '').localeCompare(b.division || b.class_name || ''))
+  }, [classes, selectedDept, selectedYear])
 
   function handleMouseMove(e) {
     setMousePos({ x: e.clientX, y: e.clientY })
-
-    // Check proximity to middle circle card (radius ~175px from center)
     const centerX = window.innerWidth / 2
     const centerY = window.innerHeight / 2
     const dx = e.clientX - centerX
     const dy = e.clientY - centerY
-    const dist = Math.sqrt(dx * dx + dy * dy)
-
-    setIsCenterHovered(dist < 185)
+    setIsCenterHovered(Math.sqrt(dx * dx + dy * dy) < 185)
   }
 
-  function handleEnter() {
+  function triggerShake(msg) {
+    setAuthError(msg)
+    setShakeCard(true)
+    setTimeout(() => setShakeCard(false), 450)
+  }
+
+  function finalizeEnter(sessionPayload) {
     if (exiting) return
     setExiting(true)
-    setTimeout(onEnter, 650)
+    setTimeout(() => onEnter(sessionPayload), 500)
+  }
+
+  function handleRoleSubmit(e) {
+    e.preventDefault()
+    setAuthError('')
+
+    if (selectedRole === 'admin') {
+      if (pin.trim() !== ROLE_PINS.admin) {
+        return triggerShake('Incorrect Admin PIN. Please try again.')
+      }
+      finalizeEnter({ role: 'admin', label: 'Administrator' })
+      return
+    }
+
+    if (selectedRole === 'teacher') {
+      if (!selectedTeacherId) {
+        return triggerShake('Please select your faculty profile.')
+      }
+      if (pin.trim() !== ROLE_PINS.teacher) {
+        return triggerShake('Incorrect Teacher PIN. Please try again.')
+      }
+      const teacher = teachers.find(t => String(t.teacher_id) === String(selectedTeacherId))
+      finalizeEnter({
+        role: 'teacher',
+        teacherId: Number(selectedTeacherId),
+        teacherName: teacher?.teacher_name || 'Faculty',
+        label: teacher?.teacher_name || 'Teacher',
+      })
+      return
+    }
+
+    if (selectedRole === 'student') {
+      if (!selectedClassId) {
+        return triggerShake('Please select your class / division.')
+      }
+      const cls = classes.find(c => String(c.class_id) === String(selectedClassId))
+      finalizeEnter({
+        role: 'student',
+        classId: Number(selectedClassId),
+        className: cls?.class_name || '',
+        department: cls?.department || selectedDept,
+        yearOfStudy: cls?.year_of_study || (selectedYear ? Number(selectedYear) : null),
+        division: cls?.division || '',
+        label: cls?.class_name || `${selectedDept} ${yearLabel(selectedYear)}`,
+      })
+    }
+  }
+
+  function selectCard(roleKey) {
+    setSelectedRole(roleKey)
+    setPin('')
+    setAuthError('')
   }
 
   return (
@@ -211,17 +363,26 @@ export default function LandingScreen({ onEnter }) {
         }
 
         @keyframes ultra-float {
-          0%, 100% {
-            transform: translate3d(0, 0px, 0) scale(1);
-          }
-          50% {
-            transform: translate3d(0, -9px, 0) scale(1.04);
-          }
+          0%, 100% { transform: translate3d(0, 0px, 0) scale(1); }
+          50% { transform: translate3d(0, -9px, 0) scale(1.04); }
         }
 
         @keyframes blob-drift {
           0%, 100% { transform: translate(0,0) scale(1); }
-          50%      { transform: translate(25px, -15px) scale(1.05); }
+          50% { transform: translate(25px, -15px) scale(1.05); }
+        }
+
+        @keyframes roleFadeUp {
+          from { opacity: 0; transform: translateY(18px) scale(0.97); }
+          to { opacity: 1; transform: translateY(0) scale(1); }
+        }
+
+        @keyframes cardShake {
+          0%, 100% { transform: translateX(0); }
+          20% { transform: translateX(-7px); }
+          40% { transform: translateX(7px); }
+          60% { transform: translateX(-5px); }
+          80% { transform: translateX(5px); }
         }
 
         .orbit-bubble-wrapper:hover {
@@ -240,45 +401,198 @@ export default function LandingScreen({ onEnter }) {
         .landing-btn:active {
           transform: scale(0.97) !important;
         }
+
+        .role-portal-wrap {
+          position: relative;
+          z-index: 10;
+          width: 100%;
+          max-width: 1080px;
+          margin: 0 auto;
+          padding: 28px 24px;
+          display: flex;
+          flex-direction: column;
+          align-items: center;
+          animation: roleFadeUp 0.45s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+        }
+
+        .role-cards-grid {
+          display: grid;
+          grid-template-columns: repeat(3, minmax(0, 1fr));
+          gap: 20px;
+          width: 100%;
+          margin-top: 26px;
+        }
+
+        @media (max-width: 860px) {
+          .role-cards-grid {
+            grid-template-columns: 1fr;
+            max-width: 440px;
+          }
+        }
+
+        .role-card {
+          position: relative;
+          background: rgba(255, 255, 255, 0.86);
+          backdrop-filter: blur(22px);
+          -webkit-backdrop-filter: blur(22px);
+          border-radius: 22px;
+          border: 1.5px solid rgba(255, 255, 255, 0.95);
+          box-shadow: 0 16px 40px rgba(30, 58, 138, 0.1), 0 2px 8px rgba(30, 58, 138, 0.05);
+          padding: 26px 24px 24px;
+          display: flex;
+          flex-direction: column;
+          cursor: pointer;
+          transition: transform 0.24s cubic-bezier(0.16, 1, 0.3, 1), box-shadow 0.24s ease, border-color 0.24s ease, background 0.24s ease;
+          overflow: hidden;
+          text-align: left;
+        }
+
+        .role-card:hover {
+          transform: translateY(-6px);
+          background: rgba(255, 255, 255, 0.96);
+          box-shadow: 0 24px 52px rgba(37, 99, 235, 0.16), 0 4px 12px rgba(37, 99, 235, 0.08);
+        }
+
+        .role-card.active {
+          background: #ffffff;
+          transform: translateY(-4px);
+          box-shadow: 0 26px 60px rgba(37, 99, 235, 0.22), 0 0 0 2px var(--role-accent);
+          border-color: var(--role-accent);
+        }
+
+        .role-card.shake {
+          animation: cardShake 0.42s ease;
+        }
+
+        .role-card-accent-bar {
+          position: absolute;
+          top: 0;
+          left: 0;
+          right: 0;
+          height: 4px;
+          background: var(--role-gradient);
+        }
+
+        .role-icon-box {
+          width: 52px;
+          height: 52px;
+          border-radius: 15px;
+          display: flex;
+          align-items: center;
+          justify-content: center;
+          background: var(--role-soft-bg);
+          color: var(--role-accent);
+          box-shadow: inset 0 0 0 1px var(--role-soft-border);
+        }
+
+        .role-pill {
+          font-size: 11px;
+          font-weight: 700;
+          letter-spacing: 0.03em;
+          padding: 4px 10px;
+          border-radius: 999px;
+          background: var(--role-soft-bg);
+          color: var(--role-accent);
+          border: 1px solid var(--role-soft-border);
+        }
+
+        .role-form-panel {
+          margin-top: 18px;
+          padding-top: 16px;
+          border-top: 1px solid #e2e8f0;
+          display: flex;
+          flex-direction: column;
+          gap: 11px;
+          animation: roleFadeUp 0.25s ease forwards;
+        }
+
+        .role-input, .role-select {
+          width: 100%;
+          box-sizing: border-box;
+          border: 1.5px solid #dbe2ea;
+          border-radius: 10px;
+          padding: 9px 12px;
+          font-size: 13px;
+          font-weight: 500;
+          color: #0f172a;
+          background: #f8fafc;
+          outline: none;
+          transition: border-color 0.15s, background 0.15s, box-shadow 0.15s;
+          font-family: inherit;
+        }
+
+        .role-input:focus, .role-select:focus {
+          border-color: var(--role-accent);
+          background: #ffffff;
+          box-shadow: 0 0 0 3px var(--role-soft-bg);
+        }
+
+        .role-submit-btn {
+          width: 100%;
+          border: none;
+          border-radius: 11px;
+          padding: 11px 16px;
+          background: var(--role-gradient);
+          color: #ffffff;
+          font-size: 13.5px;
+          font-weight: 700;
+          cursor: pointer;
+          box-shadow: 0 8px 20px -4px var(--role-shadow);
+          transition: transform 0.15s ease, filter 0.15s ease;
+          font-family: inherit;
+        }
+
+        .role-submit-btn:hover {
+          transform: translateY(-1px);
+          filter: brightness(1.06);
+        }
+
+        .role-submit-btn:active {
+          transform: translateY(0);
+        }
       `}</style>
 
       <div
-        onClick={handleEnter}
+        onClick={() => { if (step === 'welcome') setStep('roles') }}
         onMouseMove={handleMouseMove}
         style={{
           position: 'fixed',
           inset: 0,
           fontFamily: "'Inter', 'Segoe UI', sans-serif",
           opacity: exiting ? 0 : 1,
-          transition: 'opacity 0.7s ease',
+          transition: 'opacity 0.55s ease',
           zIndex: 9999,
-          overflow: 'hidden',
+          overflowY: step === 'roles' ? 'auto' : 'hidden',
+          overflowX: 'hidden',
           userSelect: 'none',
           cursor: 'default',
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'center',
         }}
       >
         {/* Gradient Background */}
         <div style={{
-          position: 'absolute', inset: 0,
+          position: 'fixed', inset: 0,
           background: 'linear-gradient(135deg, #d8e6fd 0%, #e8f0fe 30%, #f4f7ff 60%, #eaf0fe 100%)',
           zIndex: 0,
         }} />
 
         {/* Soft Blue Cloud Blobs */}
         <div style={{
-          position: 'absolute', top: '-10%', right: '-5%',
+          position: 'fixed', top: '-10%', right: '-5%',
           width: '45vw', height: '45vw', borderRadius: '50%',
           background: 'radial-gradient(circle, rgba(175, 205, 255, 0.55) 0%, transparent 70%)',
           animation: 'blob-drift 14s ease-in-out infinite',
-          filter: 'blur(4px)', zIndex: 0,
+          filter: 'blur(4px)', zIndex: 0, pointerEvents: 'none',
         }} />
 
         <div style={{
-          position: 'absolute', bottom: '-8%', left: '-6%',
+          position: 'fixed', bottom: '-8%', left: '-6%',
           width: '40vw', height: '40vw', borderRadius: '50%',
           background: 'radial-gradient(circle, rgba(160, 195, 255, 0.45) 0%, transparent 70%)',
           animation: 'blob-drift 18s ease-in-out infinite reverse',
-          filter: 'blur(4px)', zIndex: 0,
+          filter: 'blur(4px)', zIndex: 0, pointerEvents: 'none',
         }} />
 
         {/* Corner Decorative Waves */}
@@ -297,182 +611,462 @@ export default function LandingScreen({ onEnter }) {
           { bottom: '33%', left: '13%', color: 'rgba(16, 185, 129, 0.55)', size: 7 },
         ].map((d, i) => (
           <div key={i} style={{
-            position: 'absolute', borderRadius: '50%',
+            position: 'fixed', borderRadius: '50%',
             width: d.size, height: d.size, background: d.color,
             top: d.top, left: d.left, right: d.right, bottom: d.bottom,
-            zIndex: 1,
+            zIndex: 1, pointerEvents: 'none',
           }} />
         ))}
 
-        {/* ── CONCENTRIC ORBIT RINGS ── */}
-        {/* Ring 1 (Inner) */}
+        {/* ── CONCENTRIC ORBIT RINGS (subtle backdrop in roles step) ── */}
         <div style={{
-          position: 'absolute', top: '50%', left: '50%',
-          width: 'calc(2 * var(--orbit-r1))', height: 'calc(2 * var(--orbit-r1))',
-          borderRadius: '50%',
-          border: '1.5px solid rgba(185, 205, 245, 0.45)',
-          transform: 'translate(-50%, -50%)',
-          zIndex: 1, opacity: visible ? 1 : 0, transition: 'opacity 1s ease 0.2s',
-        }} />
-
-        {/* Ring 2 (Middle) */}
-        <div style={{
-          position: 'absolute', top: '50%', left: '50%',
-          width: 'calc(2 * var(--orbit-r2))', height: 'calc(2 * var(--orbit-r2))',
-          borderRadius: '50%',
-          border: '1.5px solid rgba(180, 205, 245, 0.65)',
-          transform: 'translate(-50%, -50%)',
-          zIndex: 1, opacity: visible ? 1 : 0, transition: 'opacity 1s ease 0.3s',
-        }} />
-
-        {/* Ring 3 (Outer) */}
-        <div style={{
-          position: 'absolute', top: '50%', left: '50%',
-          width: 'calc(2 * var(--orbit-r3))', height: 'calc(2 * var(--orbit-r3))',
-          borderRadius: '50%',
-          border: '1.5px solid rgba(185, 205, 245, 0.45)',
-          transform: 'translate(-50%, -50%)',
-          zIndex: 1, opacity: visible ? 1 : 0, transition: 'opacity 1s ease 0.4s',
-        }} />
-
-        {/* Ring 4 (Outermost) */}
-        <div style={{
-          position: 'absolute', top: '50%', left: '50%',
-          width: 'calc(2 * var(--orbit-r4))', height: 'calc(2 * var(--orbit-r4))',
-          borderRadius: '50%',
-          border: '1.2px solid rgba(190, 210, 245, 0.3)',
-          transform: 'translate(-50%, -50%)',
-          zIndex: 1, opacity: visible ? 1 : 0, transition: 'opacity 1s ease 0.5s',
-        }} />
-
-        {/* ── 4 ICON BUBBLES DISTRIBUTED ON DIFFERENT ORBIT LINES & SPOTS ── */}
-        {/* Calendar: Middle Ring 2 (shifted a little closer to grid icon) */}
-        <OrbitBubble
-          icon={<CalendarIcon />}
-          orbitVar="var(--orbit-r2)"
-          xFactor={-0.906}
-          yFactor={-0.423}
-          delay={500}
-          duration="4.6s"
-          mousePos={mousePos}
-        />
-
-        {/* Clock: Outer Ring 3 */}
-        <OrbitBubble
-          icon={<ClockIcon />}
-          orbitVar="var(--orbit-r3)"
-          xFactor={0.883}
-          yFactor={-0.469}
-          delay={700}
-          duration="5.2s"
-          mousePos={mousePos}
-        />
-
-        {/* Grid: Middle Ring 2 */}
-        <OrbitBubble
-          icon={<GridIcon />}
-          orbitVar="var(--orbit-r2)"
-          xFactor={-0.866}
-          yFactor={0.500}
-          delay={900}
-          duration="4.9s"
-          mousePos={mousePos}
-        />
-
-        {/* Graduation Cap: Outer Ring 3 */}
-        <OrbitBubble
-          icon={<GradCapIcon />}
-          orbitVar="var(--orbit-r3)"
-          xFactor={0.766}
-          yFactor={0.643}
-          delay={1100}
-          duration="5.5s"
-          mousePos={mousePos}
-        />
-
-        {/* ── CENTRAL WHITE CIRCLE CARD ── */}
-        <div style={{
-          position: 'absolute', top: '50%', left: '50%',
-          width: 'clamp(250px, 29vw, 325px)',
-          height: 'clamp(250px, 29vw, 325px)',
-          borderRadius: '50%',
-          transform: `translate(-50%, -50%) scale(${!visible ? 0.85 : isCenterHovered ? 1.07 : 1})`,
-          background: isCenterHovered
-            ? 'radial-gradient(circle at 35% 35%, #ffffff 0%, #f4f8ff 100%)'
-            : 'radial-gradient(circle at 35% 35%, #ffffff 0%, #f8faff 100%)',
-          backdropFilter: 'blur(20px)',
-          WebkitBackdropFilter: 'blur(20px)',
-          boxShadow: isCenterHovered
-            ? '0 22px 64px rgba(100, 130, 230, 0.25), 0 4px 16px rgba(100, 130, 230, 0.14), inset 0 1.5px 0 #ffffff'
-            : '0 12px 48px rgba(100, 130, 220, 0.16), 0 2px 10px rgba(100, 130, 220, 0.08), inset 0 1.5px 0 rgba(255, 255, 255, 0.9)',
-          border: isCenterHovered ? '1.5px solid rgba(255, 255, 255, 1)' : '1.5px solid rgba(255, 255, 255, 0.95)',
-          display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center',
-          gap: 10,
-          zIndex: 3,
-          opacity: visible ? 1 : 0,
-          transition: 'opacity 0.8s ease 0.2s, transform 0.65s cubic-bezier(0.16, 1, 0.3, 1), box-shadow 0.65s cubic-bezier(0.16, 1, 0.3, 1)',
-          pointerEvents: 'none',
+          position: 'fixed', inset: 0, pointerEvents: 'none',
+          opacity: step === 'roles' ? 0.45 : 1,
+          transition: 'opacity 0.5s ease',
+          zIndex: 1,
         }}>
-          {/* Logo Badge + Wordmark */}
-          <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+          <div style={{
+            position: 'absolute', top: '50%', left: '50%',
+            width: 'calc(2 * var(--orbit-r1))', height: 'calc(2 * var(--orbit-r1))',
+            borderRadius: '50%', border: '1.5px solid rgba(185, 205, 245, 0.45)',
+            transform: 'translate(-50%, -50%)',
+            opacity: visible ? 1 : 0, transition: 'opacity 1s ease 0.2s',
+          }} />
+          <div style={{
+            position: 'absolute', top: '50%', left: '50%',
+            width: 'calc(2 * var(--orbit-r2))', height: 'calc(2 * var(--orbit-r2))',
+            borderRadius: '50%', border: '1.5px solid rgba(180, 205, 245, 0.65)',
+            transform: 'translate(-50%, -50%)',
+            opacity: visible ? 1 : 0, transition: 'opacity 1s ease 0.3s',
+          }} />
+          <div style={{
+            position: 'absolute', top: '50%', left: '50%',
+            width: 'calc(2 * var(--orbit-r3))', height: 'calc(2 * var(--orbit-r3))',
+            borderRadius: '50%', border: '1.5px solid rgba(185, 205, 245, 0.45)',
+            transform: 'translate(-50%, -50%)',
+            opacity: visible ? 1 : 0, transition: 'opacity 1s ease 0.4s',
+          }} />
+          <div style={{
+            position: 'absolute', top: '50%', left: '50%',
+            width: 'calc(2 * var(--orbit-r4))', height: 'calc(2 * var(--orbit-r4))',
+            borderRadius: '50%', border: '1.2px solid rgba(190, 210, 245, 0.3)',
+            transform: 'translate(-50%, -50%)',
+            opacity: visible ? 1 : 0, transition: 'opacity 1s ease 0.5s',
+          }} />
+        </div>
+
+        {/* ── STEP 1: ORBITAL WELCOME HERO ── */}
+        {step === 'welcome' && (
+          <>
+            <OrbitBubble icon={<CalendarIcon />} orbitVar="var(--orbit-r2)" xFactor={-0.906} yFactor={-0.423} delay={500} duration="4.6s" mousePos={mousePos} />
+            <OrbitBubble icon={<ClockIcon />} orbitVar="var(--orbit-r3)" xFactor={0.883} yFactor={-0.469} delay={700} duration="5.2s" mousePos={mousePos} />
+            <OrbitBubble icon={<GridIcon />} orbitVar="var(--orbit-r2)" xFactor={-0.866} yFactor={0.500} delay={900} duration="4.9s" mousePos={mousePos} />
+            <OrbitBubble icon={<GradCapIcon />} orbitVar="var(--orbit-r3)" xFactor={0.766} yFactor={0.643} delay={1100} duration="5.5s" mousePos={mousePos} />
+
             <div style={{
-              width: 44, height: 44, borderRadius: 12,
-              background: 'linear-gradient(135deg, #1d4ed8 0%, #2563eb 60%, #3b82f6 100%)',
-              display: 'flex', alignItems: 'center', justifyContent: 'center',
-              boxShadow: '0 6px 18px rgba(37,99,235,0.38)', flexShrink: 0,
+              position: 'absolute', top: '50%', left: '50%',
+              width: 'clamp(250px, 29vw, 325px)',
+              height: 'clamp(250px, 29vw, 325px)',
+              borderRadius: '50%',
+              transform: `translate(-50%, -50%) scale(${!visible ? 0.85 : isCenterHovered ? 1.07 : 1})`,
+              background: isCenterHovered
+                ? 'radial-gradient(circle at 35% 35%, #ffffff 0%, #f4f8ff 100%)'
+                : 'radial-gradient(circle at 35% 35%, #ffffff 0%, #f8faff 100%)',
+              backdropFilter: 'blur(20px)',
+              WebkitBackdropFilter: 'blur(20px)',
+              boxShadow: isCenterHovered
+                ? '0 22px 64px rgba(100, 130, 230, 0.25), 0 4px 16px rgba(100, 130, 230, 0.14), inset 0 1.5px 0 #ffffff'
+                : '0 12px 48px rgba(100, 130, 220, 0.16), 0 2px 10px rgba(100, 130, 220, 0.08), inset 0 1.5px 0 rgba(255, 255, 255, 0.9)',
+              border: isCenterHovered ? '1.5px solid rgba(255, 255, 255, 1)' : '1.5px solid rgba(255, 255, 255, 0.95)',
+              display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center',
+              gap: 10,
+              zIndex: 3,
+              opacity: visible ? 1 : 0,
+              transition: 'opacity 0.8s ease 0.2s, transform 0.65s cubic-bezier(0.16, 1, 0.3, 1), box-shadow 0.65s cubic-bezier(0.16, 1, 0.3, 1)',
+              pointerEvents: 'none',
             }}>
-              <LogoIcon />
+              <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+                <div style={{
+                  width: 44, height: 44, borderRadius: 12,
+                  background: 'linear-gradient(135deg, #1d4ed8 0%, #2563eb 60%, #3b82f6 100%)',
+                  display: 'flex', alignItems: 'center', justifyContent: 'center',
+                  boxShadow: '0 6px 18px rgba(37,99,235,0.38)', flexShrink: 0,
+                }}>
+                  <LogoIcon />
+                </div>
+
+                <div style={{ display: 'flex', alignItems: 'baseline', gap: 1 }}>
+                  <span style={{ fontSize: 'clamp(24px, 3.4vw, 36px)', fontWeight: 800, color: '#0f172a', letterSpacing: '-0.04em', lineHeight: 1 }}>
+                    Timetable
+                  </span>
+                  <span style={{
+                    fontSize: 'clamp(24px, 3.4vw, 36px)', fontWeight: 900, letterSpacing: '-0.04em', lineHeight: 1,
+                    background: 'linear-gradient(135deg, #2563eb, #3b82f6)',
+                    WebkitBackgroundClip: 'text', WebkitTextFillColor: 'transparent', backgroundClip: 'text',
+                  }}>
+                    Pro
+                  </span>
+                </div>
+              </div>
+
+              <p style={{
+                margin: 0, fontSize: 'clamp(8.5px, 0.95vw, 10.5px)', fontWeight: 600,
+                color: '#64748b', letterSpacing: '0.18em', textTransform: 'uppercase',
+              }}>
+                Schedule Smarter, Not Harder
+              </p>
+
+              <button
+                className="landing-btn"
+                onClick={e => { e.stopPropagation(); setStep('roles') }}
+                style={{
+                  marginTop: 6, padding: '11px 28px', borderRadius: 999,
+                  border: 'none', background: '#2563eb',
+                  color: '#ffffff', fontSize: 13.5, fontWeight: 700,
+                  cursor: 'pointer', letterSpacing: '0.02em',
+                  boxShadow: '0 6px 20px rgba(37,99,235,0.3)',
+                  pointerEvents: 'auto',
+                  opacity: btnVisible ? 1 : 0,
+                  transform: `scale(${btnVisible ? 1 : 0.85})`,
+                  transition: 'opacity 0.6s ease, transform 0.6s cubic-bezier(0.34, 1.56, 0.64, 1)',
+                }}
+              >
+                Get started →
+              </button>
+
+              <p style={{
+                margin: 0, fontSize: 10, color: '#94a3b8', letterSpacing: '0.04em',
+                opacity: btnVisible ? 1 : 0, transition: 'opacity 0.6s ease 0.3s',
+              }}>
+                or press Enter to choose your mode
+              </p>
+            </div>
+          </>
+        )}
+
+        {/* ── STEP 2: ROLE SELECTION PORTAL (Option C with Option A Visuals) ── */}
+        {step === 'roles' && (
+          <div className="role-portal-wrap" onClick={e => e.stopPropagation()}>
+            {/* Top Brand + Back */}
+            <div style={{
+              width: '100%',
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              marginBottom: 14,
+            }}>
+              <button
+                type="button"
+                onClick={() => { setStep('welcome'); setSelectedRole(null); setAuthError('') }}
+                style={{
+                  background: 'rgba(255,255,255,0.85)',
+                  border: '1px solid rgba(203,213,225,0.8)',
+                  borderRadius: 999,
+                  padding: '7px 14px',
+                  fontSize: 12.5,
+                  fontWeight: 600,
+                  color: '#334155',
+                  cursor: 'pointer',
+                  backdropFilter: 'blur(12px)',
+                }}
+              >
+                ← Back
+              </button>
+
+              <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                <div style={{
+                  width: 30, height: 30, borderRadius: 8,
+                  background: 'linear-gradient(135deg, #1d4ed8 0%, #3b82f6 100%)',
+                  display: 'flex', alignItems: 'center', justifyContent: 'center',
+                  boxShadow: '0 4px 12px rgba(37,99,235,0.28)',
+                }}>
+                  <LogoIcon />
+                </div>
+                <span style={{ fontSize: 17, fontWeight: 800, color: '#0f172a', letterSpacing: '-0.03em' }}>
+                  Timetable<span style={{ color: '#2563eb' }}>Pro</span>
+                </span>
+              </div>
+
+              <div style={{ width: 72 }} />
             </div>
 
-            <div style={{ display: 'flex', alignItems: 'baseline', gap: 1 }}>
-              <span style={{ fontSize: 'clamp(24px, 3.4vw, 36px)', fontWeight: 800, color: '#0f172a', letterSpacing: '-0.04em', lineHeight: 1 }}>
-                Timetable
-              </span>
-              <span style={{
-                fontSize: 'clamp(24px, 3.4vw, 36px)', fontWeight: 900, letterSpacing: '-0.04em', lineHeight: 1,
-                background: 'linear-gradient(135deg, #2563eb, #3b82f6)',
-                WebkitBackgroundClip: 'text', WebkitTextFillColor: 'transparent', backgroundClip: 'text',
+            <div style={{ textAlign: 'center', maxWidth: 620 }}>
+              <div style={{
+                display: 'inline-block',
+                padding: '4px 12px',
+                borderRadius: 999,
+                background: 'rgba(37, 99, 235, 0.1)',
+                border: '1px solid rgba(37, 99, 235, 0.2)',
+                color: '#1d4ed8',
+                fontSize: 11,
+                fontWeight: 700,
+                letterSpacing: '0.1em',
+                textTransform: 'uppercase',
+                marginBottom: 10,
               }}>
-                Pro
-              </span>
+                Workspace Portal
+              </div>
+              <h1 style={{
+                margin: 0,
+                fontSize: 'clamp(26px, 3.6vw, 36px)',
+                fontWeight: 850,
+                color: '#0f172a',
+                letterSpacing: '-0.035em',
+                lineHeight: 1.15,
+              }}>
+                Choose how you want to enter
+              </h1>
+              <p style={{
+                margin: '8px 0 0',
+                fontSize: 14,
+                color: '#475569',
+                lineHeight: 1.5,
+              }}>
+                Select your role below to open your tailored scheduling workspace.
+              </p>
+            </div>
+
+            {/* 3 Role Cards */}
+            <div className="role-cards-grid">
+              {/* 1. ADMIN CARD */}
+              <div
+                className={`role-card ${selectedRole === 'admin' ? 'active' : ''} ${selectedRole === 'admin' && shakeCard ? 'shake' : ''}`}
+                onClick={() => selectCard('admin')}
+                style={{
+                  '--role-accent': '#2563eb',
+                  '--role-gradient': 'linear-gradient(135deg, #1d4ed8 0%, #3b82f6 100%)',
+                  '--role-soft-bg': 'rgba(37, 99, 235, 0.1)',
+                  '--role-soft-border': 'rgba(37, 99, 235, 0.22)',
+                  '--role-shadow': 'rgba(37, 99, 235, 0.45)',
+                }}
+              >
+                <div className="role-card-accent-bar" />
+                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 16 }}>
+                  <div className="role-icon-box"><AdminBadgeIcon /></div>
+                  <span className="role-pill">PIN Protected</span>
+                </div>
+                <h2 style={{ margin: 0, fontSize: 19, fontWeight: 800, color: '#0f172a', letterSpacing: '-0.02em' }}>
+                  Administrator
+                </h2>
+                <p style={{ margin: '6px 0 0', fontSize: 13, color: '#64748b', lineHeight: 1.55, flex: 1 }}>
+                  Full control over departments, subjects, constraints, calendar approvals, CP-SAT generation, and publishing.
+                </p>
+
+                {selectedRole === 'admin' ? (
+                  <form className="role-form-panel" onSubmit={handleRoleSubmit} onClick={e => e.stopPropagation()}>
+                    <label style={{ fontSize: 11.5, fontWeight: 700, color: '#334155' }}>
+                      Admin Passcode
+                      <input
+                        type="password"
+                        inputMode="numeric"
+                        className="role-input"
+                        style={{ marginTop: 5 }}
+                        placeholder="Enter 4-digit PIN"
+                        value={pin}
+                        onChange={e => { setPin(e.target.value); setAuthError('') }}
+                        autoFocus
+                      />
+                    </label>
+                    <div style={{ fontSize: 11, color: '#64748b' }}>
+                      Default demo PIN: <strong style={{ color: '#1d4ed8' }}>{ROLE_PINS.admin}</strong>
+                    </div>
+                    {authError && (
+                      <div style={{ fontSize: 12, fontWeight: 600, color: '#dc2626' }}>{authError}</div>
+                    )}
+                    <button type="submit" className="role-submit-btn">
+                      Enter Admin Mode →
+                    </button>
+                  </form>
+                ) : (
+                  <div style={{ marginTop: 18, fontSize: 13, fontWeight: 700, color: '#2563eb' }}>
+                    Select Administrator →
+                  </div>
+                )}
+              </div>
+
+              {/* 2. TEACHER CARD */}
+              <div
+                className={`role-card ${selectedRole === 'teacher' ? 'active' : ''} ${selectedRole === 'teacher' && shakeCard ? 'shake' : ''}`}
+                onClick={() => selectCard('teacher')}
+                style={{
+                  '--role-accent': '#7c3aed',
+                  '--role-gradient': 'linear-gradient(135deg, #6d28d9 0%, #8b5cf6 100%)',
+                  '--role-soft-bg': 'rgba(124, 58, 237, 0.1)',
+                  '--role-soft-border': 'rgba(124, 58, 237, 0.22)',
+                  '--role-shadow': 'rgba(124, 58, 237, 0.45)',
+                }}
+              >
+                <div className="role-card-accent-bar" />
+                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 16 }}>
+                  <div className="role-icon-box"><TeacherBadgeIcon /></div>
+                  <span className="role-pill">Profile + PIN</span>
+                </div>
+                <h2 style={{ margin: 0, fontSize: 19, fontWeight: 800, color: '#0f172a', letterSpacing: '-0.02em' }}>
+                  Faculty / Teacher
+                </h2>
+                <p style={{ margin: '6px 0 0', fontSize: 13, color: '#64748b', lineHeight: 1.55, flex: 1 }}>
+                  View your published teaching schedule, update your slot availability directly for the solver, and check calendar dates.
+                </p>
+
+                {selectedRole === 'teacher' ? (
+                  <form className="role-form-panel" onSubmit={handleRoleSubmit} onClick={e => e.stopPropagation()}>
+                    <label style={{ fontSize: 11.5, fontWeight: 700, color: '#334155' }}>
+                      Faculty Profile
+                      <select
+                        className="role-select"
+                        style={{ marginTop: 5 }}
+                        value={selectedTeacherId}
+                        onChange={e => { setSelectedTeacherId(e.target.value); setAuthError('') }}
+                        disabled={loadingDirectory}
+                      >
+                        {teachers.length === 0 ? (
+                          <option value="">{loadingDirectory ? 'Loading faculty...' : 'No teachers found'}</option>
+                        ) : (
+                          teachers.map(t => (
+                            <option key={t.teacher_id} value={t.teacher_id}>
+                              {t.teacher_name}
+                            </option>
+                          ))
+                        )}
+                      </select>
+                    </label>
+                    <label style={{ fontSize: 11.5, fontWeight: 700, color: '#334155' }}>
+                      Teacher Passcode
+                      <input
+                        type="password"
+                        inputMode="numeric"
+                        className="role-input"
+                        style={{ marginTop: 5 }}
+                        placeholder="Enter 4-digit PIN"
+                        value={pin}
+                        onChange={e => { setPin(e.target.value); setAuthError('') }}
+                        autoFocus
+                      />
+                    </label>
+                    <div style={{ fontSize: 11, color: '#64748b' }}>
+                      Default demo PIN: <strong style={{ color: '#6d28d9' }}>{ROLE_PINS.teacher}</strong>
+                    </div>
+                    {authError && (
+                      <div style={{ fontSize: 12, fontWeight: 600, color: '#dc2626' }}>{authError}</div>
+                    )}
+                    <button type="submit" className="role-submit-btn">
+                      Enter Teacher Mode →
+                    </button>
+                  </form>
+                ) : (
+                  <div style={{ marginTop: 18, fontSize: 13, fontWeight: 700, color: '#7c3aed' }}>
+                    Select Faculty →
+                  </div>
+                )}
+              </div>
+
+              {/* 3. STUDENT CARD */}
+              <div
+                className={`role-card ${selectedRole === 'student' ? 'active' : ''} ${selectedRole === 'student' && shakeCard ? 'shake' : ''}`}
+                onClick={() => selectCard('student')}
+                style={{
+                  '--role-accent': '#059669',
+                  '--role-gradient': 'linear-gradient(135deg, #059669 0%, #10b981 100%)',
+                  '--role-soft-bg': 'rgba(5, 150, 105, 0.1)',
+                  '--role-soft-border': 'rgba(5, 150, 105, 0.22)',
+                  '--role-shadow': 'rgba(5, 150, 105, 0.45)',
+                }}
+              >
+                <div className="role-card-accent-bar" />
+                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 16 }}>
+                  <div className="role-icon-box"><StudentBadgeIcon /></div>
+                  <span className="role-pill">Open Access</span>
+                </div>
+                <h2 style={{ margin: 0, fontSize: 19, fontWeight: 800, color: '#0f172a', letterSpacing: '-0.02em' }}>
+                  Student Portal
+                </h2>
+                <p style={{ margin: '6px 0 0', fontSize: 13, color: '#64748b', lineHeight: 1.55, flex: 1 }}>
+                  Browse your division's published timetable, classroom & lab locations, makeup lectures, and approved holidays.
+                </p>
+
+                {selectedRole === 'student' ? (
+                  <form className="role-form-panel" onSubmit={handleRoleSubmit} onClick={e => e.stopPropagation()}>
+                    {departments.length > 0 && (
+                      <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8 }}>
+                        <label style={{ fontSize: 11.5, fontWeight: 700, color: '#334155' }}>
+                          Department
+                          <select
+                            className="role-select"
+                            style={{ marginTop: 4 }}
+                            value={selectedDept}
+                            onChange={e => {
+                              const nextDept = e.target.value
+                              setSelectedDept(nextDept)
+                              const matching = classes.filter(c => c.department === nextDept)
+                              const firstYear = matching[0]?.year_of_study ? String(matching[0].year_of_study) : ''
+                              setSelectedYear(firstYear)
+                              const firstCls = matching.find(c => String(c.year_of_study || '') === firstYear) || matching[0]
+                              setSelectedClassId(firstCls ? String(firstCls.class_id) : '')
+                              setAuthError('')
+                            }}
+                          >
+                            {departments.map(d => <option key={d} value={d}>{d}</option>)}
+                          </select>
+                        </label>
+                        <label style={{ fontSize: 11.5, fontWeight: 700, color: '#334155' }}>
+                          Year
+                          <select
+                            className="role-select"
+                            style={{ marginTop: 4 }}
+                            value={selectedYear}
+                            onChange={e => {
+                              const nextYear = e.target.value
+                              setSelectedYear(nextYear)
+                              const firstCls = classes.find(c =>
+                                (!selectedDept || c.department === selectedDept) &&
+                                String(c.year_of_study) === nextYear
+                              )
+                              setSelectedClassId(firstCls ? String(firstCls.class_id) : '')
+                              setAuthError('')
+                            }}
+                          >
+                            {yearsForDept.map(y => <option key={y} value={y}>{yearLabel(y)}</option>)}
+                          </select>
+                        </label>
+                      </div>
+                    )}
+
+                    <label style={{ fontSize: 11.5, fontWeight: 700, color: '#334155' }}>
+                      Division / Class
+                      <select
+                        className="role-select"
+                        style={{ marginTop: 4 }}
+                        value={selectedClassId}
+                        onChange={e => { setSelectedClassId(e.target.value); setAuthError('') }}
+                        disabled={loadingDirectory}
+                      >
+                        {divisionsForDeptYear.length === 0 ? (
+                          <option value="">{loadingDirectory ? 'Loading classes...' : 'No classes found'}</option>
+                        ) : (
+                          divisionsForDeptYear.map(c => (
+                            <option key={c.class_id} value={c.class_id}>
+                              {c.division ? `Division ${c.division} (${c.class_name})` : c.class_name}
+                            </option>
+                          ))
+                        )}
+                      </select>
+                    </label>
+                    {authError && (
+                      <div style={{ fontSize: 12, fontWeight: 600, color: '#dc2626' }}>{authError}</div>
+                    )}
+                    <button type="submit" className="role-submit-btn">
+                      View Class Timetable →
+                    </button>
+                  </form>
+                ) : (
+                  <div style={{ marginTop: 18, fontSize: 13, fontWeight: 700, color: '#059669' }}>
+                    Select Student →
+                  </div>
+                )}
+              </div>
             </div>
           </div>
-
-          {/* Subtitle Tagline */}
-          <p style={{
-            margin: 0, fontSize: 'clamp(8.5px, 0.95vw, 10.5px)', fontWeight: 600,
-            color: '#64748b', letterSpacing: '0.18em', textTransform: 'uppercase',
-          }}>
-            Schedule Smarter, Not Harder
-          </p>
-
-          {/* Get Started Button */}
-          <button
-            className="landing-btn"
-            onClick={e => { e.stopPropagation(); handleEnter() }}
-            style={{
-              marginTop: 6, padding: '11px 28px', borderRadius: 999,
-              border: 'none', background: '#2563eb',
-              color: '#ffffff', fontSize: 13.5, fontWeight: 700,
-              cursor: 'pointer', letterSpacing: '0.02em',
-              boxShadow: '0 6px 20px rgba(37,99,235,0.3)',
-              pointerEvents: 'auto',
-              opacity: btnVisible ? 1 : 0,
-              transform: `scale(${btnVisible ? 1 : 0.85})`,
-              transition: 'opacity 0.6s ease, transform 0.6s cubic-bezier(0.34, 1.56, 0.64, 1)',
-            }}
-          >
-            Get started →
-          </button>
-
-          {/* Keyboard hint */}
-          <p style={{
-            margin: 0, fontSize: 10, color: '#94a3b8', letterSpacing: '0.04em',
-            opacity: btnVisible ? 1 : 0, transition: 'opacity 0.6s ease 0.3s',
-          }}>
-            or press Enter to continue
-          </p>
-        </div>
+        )}
       </div>
     </>
   )
