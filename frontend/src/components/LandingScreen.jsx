@@ -1,7 +1,9 @@
 import { useState, useEffect, useRef, useMemo } from 'react'
 import axios from 'axios'
+import { Calendar, Layers } from 'lucide-react'
 import { API_BASE } from '../lib/config'
 import { ROLE_PINS } from '../context/RoleContext'
+import StudentDivisionPicker from './StudentDivisionPicker'
 
 /* ─── Floating Icon Bubble on Orbit with Interactive Cursor Reaction ─── */
 function OrbitBubble({ icon, xFactor, yFactor, orbitVar = 'var(--orbit-r2)', delay = 0, duration = '5s', mousePos }) {
@@ -187,6 +189,12 @@ const StudentBadgeIcon = () => (
 
 const yearLabel = y => ({ 1: '1st Year', 2: '2nd Year', 3: '3rd Year', 4: '4th Year' }[y] || `${y}th Year`)
 
+function parseClassFallback(name) {
+  const m = String(name || '').match(/^(.+?)\s+(\d+)(?:st|nd|rd|th)\s+Year\s+[-–]\s+(\S+)$/i)
+  if (m) return { department: m[1].trim(), year_of_study: parseInt(m[2], 10), division: m[3].trim() }
+  return { department: '', year_of_study: null, division: '' }
+}
+
 export default function LandingScreen({ onEnter }) {
   const [visible, setVisible] = useState(false)
   const [btnVisible, setBtnVisible] = useState(false)
@@ -224,22 +232,35 @@ export default function LandingScreen({ onEnter }) {
     Promise.allSettled([
       axios.get(`${API_BASE}/teachers`),
       axios.get(`${API_BASE}/classes`),
-    ]).then(([tRes, cRes]) => {
+      axios.get(`${API_BASE}/academic-structure`),
+    ]).then(([tRes, cRes, sRes]) => {
       if (!alive) return
       if (tRes.status === 'fulfilled') {
         const list = (tRes.value.data || []).sort((a, b) => a.teacher_name.localeCompare(b.teacher_name))
         setTeachers(list)
         if (list.length > 0 && !selectedTeacherId) setSelectedTeacherId(String(list[0].teacher_id))
       }
-      if (cRes.status === 'fulfilled') {
-        const cList = cRes.value.data || []
-        setClasses(cList)
-        const firstValid = cList.find(c => c.department) || cList[0]
-        if (firstValid) {
-          setSelectedDept(firstValid.department || '')
-          setSelectedYear(firstValid.year_of_study ? String(firstValid.year_of_study) : '')
-          setSelectedClassId(String(firstValid.class_id))
+
+      const structMap = new Map()
+      if (sRes.status === 'fulfilled') {
+        for (const group of sRes.value.data?.groups || []) {
+          for (const div of group.divisions || []) {
+            structMap.set(Number(div.class_id), {
+              department: group.department,
+              year_of_study: group.year_of_study,
+              division: div.division_name,
+            })
+          }
         }
+      }
+
+      if (cRes.status === 'fulfilled') {
+        const rawClasses = cRes.value.data || []
+        const enriched = rawClasses.map(c => {
+          const meta = structMap.get(Number(c.class_id)) || parseClassFallback(c.class_name)
+          return { ...c, ...meta }
+        })
+        setClasses(enriched)
       }
     }).finally(() => {
       if (alive) setLoadingDirectory(false)
@@ -268,14 +289,6 @@ export default function LandingScreen({ onEnter }) {
     const set = new Set(filtered.map(c => c.year_of_study).filter(Boolean))
     return Array.from(set).sort((a, b) => a - b)
   }, [classes, selectedDept])
-
-  const divisionsForDeptYear = useMemo(() => {
-    return classes.filter(c => {
-      if (selectedDept && c.department !== selectedDept) return false
-      if (selectedYear && String(c.year_of_study) !== String(selectedYear)) return false
-      return true
-    }).sort((a, b) => (a.division || a.class_name || '').localeCompare(b.division || b.class_name || ''))
-  }, [classes, selectedDept, selectedYear])
 
   function handleMouseMove(e) {
     setMousePos({ x: e.clientX, y: e.clientY })
@@ -460,6 +473,12 @@ export default function LandingScreen({ onEnter }) {
           border-color: var(--role-accent);
         }
 
+        .role-card.student-card.active {
+          overflow: visible;
+          z-index: 25;
+          box-shadow: 0 26px 60px rgba(5, 150, 105, 0.18), 0 0 0 2px var(--role-accent);
+        }
+
         .role-card.shake {
           animation: cardShake 0.42s ease;
         }
@@ -470,7 +489,28 @@ export default function LandingScreen({ onEnter }) {
           left: 0;
           right: 0;
           height: 4px;
+          border-radius: 22px 22px 0 0;
           background: var(--role-gradient);
+        }
+
+        .role-icon-select-wrap {
+          position: relative;
+          display: flex;
+          align-items: center;
+          margin-top: 5px;
+        }
+
+        .role-icon-select-icon {
+          position: absolute;
+          left: 11px;
+          color: #475569;
+          pointer-events: none;
+          display: flex;
+        }
+
+        .role-icon-select-wrap .role-select {
+          padding-left: 34px;
+          background: #ffffff;
         }
 
         .role-icon-box {
@@ -962,7 +1002,7 @@ export default function LandingScreen({ onEnter }) {
 
               {/* 3. STUDENT CARD */}
               <div
-                className={`role-card ${selectedRole === 'student' ? 'active' : ''} ${selectedRole === 'student' && shakeCard ? 'shake' : ''}`}
+                className={`role-card student-card ${selectedRole === 'student' ? 'active' : ''} ${selectedRole === 'student' && shakeCard ? 'shake' : ''}`}
                 onClick={() => selectCard('student')}
                 style={{
                   '--role-accent': '#059669',
@@ -981,76 +1021,83 @@ export default function LandingScreen({ onEnter }) {
                   Student Portal
                 </h2>
                 <p style={{ margin: '6px 0 0', fontSize: 13, color: '#64748b', lineHeight: 1.55, flex: 1 }}>
-                  Browse your division's published timetable, classroom & lab locations, makeup lectures, and approved holidays.
+                  Browse your division's published timetable, classroom &amp; lab locations, makeup lectures, and approved holidays.
                 </p>
 
                 {selectedRole === 'student' ? (
                   <form className="role-form-panel" onSubmit={handleRoleSubmit} onClick={e => e.stopPropagation()}>
                     {departments.length > 0 && (
-                      <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8 }}>
+                      <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 }}>
                         <label style={{ fontSize: 11.5, fontWeight: 700, color: '#334155' }}>
                           Department
-                          <select
-                            className="role-select"
-                            style={{ marginTop: 4 }}
-                            value={selectedDept}
-                            onChange={e => {
-                              const nextDept = e.target.value
-                              setSelectedDept(nextDept)
-                              const matching = classes.filter(c => c.department === nextDept)
-                              const firstYear = matching[0]?.year_of_study ? String(matching[0].year_of_study) : ''
-                              setSelectedYear(firstYear)
-                              const firstCls = matching.find(c => String(c.year_of_study || '') === firstYear) || matching[0]
-                              setSelectedClassId(firstCls ? String(firstCls.class_id) : '')
-                              setAuthError('')
-                            }}
-                          >
-                            {departments.map(d => <option key={d} value={d}>{d}</option>)}
-                          </select>
+                          <div className="role-icon-select-wrap">
+                            <span className="role-icon-select-icon">
+                              <Layers size={15} strokeWidth={2} aria-hidden="true" />
+                            </span>
+                            <select
+                              className="role-select"
+                              value={selectedDept}
+                              onChange={e => {
+                                const nextDept = e.target.value
+                                setSelectedDept(nextDept)
+                                setSelectedYear('')
+                                setSelectedClassId('')
+                                setAuthError('')
+                              }}
+                            >
+                              <option value="">Select Department</option>
+                              {departments.map(d => <option key={d} value={d}>{d}</option>)}
+                            </select>
+                          </div>
                         </label>
                         <label style={{ fontSize: 11.5, fontWeight: 700, color: '#334155' }}>
                           Year
-                          <select
-                            className="role-select"
-                            style={{ marginTop: 4 }}
-                            value={selectedYear}
-                            onChange={e => {
-                              const nextYear = e.target.value
-                              setSelectedYear(nextYear)
-                              const firstCls = classes.find(c =>
-                                (!selectedDept || c.department === selectedDept) &&
-                                String(c.year_of_study) === nextYear
-                              )
-                              setSelectedClassId(firstCls ? String(firstCls.class_id) : '')
-                              setAuthError('')
-                            }}
-                          >
-                            {yearsForDept.map(y => <option key={y} value={y}>{yearLabel(y)}</option>)}
-                          </select>
+                          <div className="role-icon-select-wrap">
+                            <span className="role-icon-select-icon">
+                              <Calendar size={15} strokeWidth={2} aria-hidden="true" />
+                            </span>
+                            <select
+                              className="role-select"
+                              value={selectedYear}
+                              onChange={e => {
+                                const nextYear = e.target.value
+                                setSelectedYear(nextYear)
+                                setSelectedClassId('')
+                                setAuthError('')
+                              }}
+                            >
+                              <option value="">Select Year</option>
+                              {yearsForDept.map(y => <option key={y} value={y}>{yearLabel(y)}</option>)}
+                            </select>
+                          </div>
                         </label>
                       </div>
                     )}
 
-                    <label style={{ fontSize: 11.5, fontWeight: 700, color: '#334155' }}>
-                      Division / Class
-                      <select
-                        className="role-select"
-                        style={{ marginTop: 4 }}
-                        value={selectedClassId}
-                        onChange={e => { setSelectedClassId(e.target.value); setAuthError('') }}
-                        disabled={loadingDirectory}
-                      >
-                        {divisionsForDeptYear.length === 0 ? (
-                          <option value="">{loadingDirectory ? 'Loading classes...' : 'No classes found'}</option>
-                        ) : (
-                          divisionsForDeptYear.map(c => (
-                            <option key={c.class_id} value={c.class_id}>
-                              {c.division ? `Division ${c.division} (${c.class_name})` : c.class_name}
-                            </option>
-                          ))
-                        )}
-                      </select>
-                    </label>
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: 5 }}>
+                      <span style={{ fontSize: 11.5, fontWeight: 700, color: '#334155' }}>
+                        Division / Class
+                      </span>
+                      <StudentDivisionPicker
+                        classes={classes}
+                        selectedDept={selectedDept}
+                        selectedYear={selectedYear}
+                        selectedClassId={selectedClassId}
+                        loading={loadingDirectory}
+                        onSelectClass={chosen => {
+                          setSelectedClassId(String(chosen.class_id))
+                          if (chosen.department) setSelectedDept(chosen.department)
+                          if (chosen.year_of_study) setSelectedYear(String(chosen.year_of_study))
+                          setAuthError('')
+                        }}
+                        onClear={() => {
+                          setSelectedClassId('')
+                          setSelectedDept('')
+                          setSelectedYear('')
+                          setAuthError('')
+                        }}
+                      />
+                    </div>
                     {authError && (
                       <div style={{ fontSize: 12, fontWeight: 600, color: '#dc2626' }}>{authError}</div>
                     )}
