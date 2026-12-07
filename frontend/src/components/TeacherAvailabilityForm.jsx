@@ -321,6 +321,18 @@ export default function TeacherAvailabilityForm() {
     DAYS.indexOf(a.day) - DAYS.indexOf(b.day) || a.period_number - b.period_number
   )
 
+  function dayCalendarStatus(dateStr) {
+    if (!dateStr) return null
+    const matching = calendarEvents.filter(ev => ev.start_date <= dateStr && ev.end_date >= dateStr)
+    const workingOverride = matching.find(ev => ev.event_type === 'working_day' || ev.is_working_day_override)
+    if (workingOverride) return null
+    const closure = matching.find(ev => ev.is_closure || ev.event_type === 'holiday' || ev.event_type === 'closure')
+    if (closure) return { type: 'holiday', title: closure.title }
+    const exam = matching.find(ev => ev.suppresses_lectures || ev.event_type === 'exam')
+    if (exam) return { type: 'exam', title: exam.title }
+    return null
+  }
+
   // Week-scoped sessions for selected teacher (from published semester timetable if available, else legacy)
   const weekDatesSet = useMemo(() => new Set(Object.values(weekDateMap)), [weekDateMap])
 
@@ -331,11 +343,13 @@ export default function TeacherAvailabilityForm() {
       if (e.teacher_id !== tid) return false
       if (e.session_status === 'cancelled') return false
       if (hasPublishedSemester && weekDatesSet.size > 0) {
-        return weekDatesSet.has(e.session_date)
+        if (!weekDatesSet.has(e.session_date)) return false
+        if (dayCalendarStatus(e.session_date)) return false
+        return true
       }
       return true
     })
-  }, [timetable, teacherId, hasPublishedSemester, weekDatesSet])
+  }, [timetable, teacherId, hasPublishedSemester, weekDatesSet, calendarEvents])
 
   // Slots where this teacher is currently assigned in the selected week
   const assignedSlotIds = new Set(teacherWeekSessions.map(e => e.slot_id))
@@ -351,16 +365,6 @@ export default function TeacherAvailabilityForm() {
     r => r.teacher_id === parseInt(teacherId) && !r.is_available && r.date >= todayKey
   )
   const dateUnavailableKeys = new Set(teacherDateRules.map(r => `${r.date}|${r.slot_id}`))
-
-  function dayCalendarStatus(dateStr) {
-    if (!dateStr) return null
-    const matching = calendarEvents.filter(ev => ev.start_date <= dateStr && ev.end_date >= dateStr)
-    const closure = matching.find(ev => ev.is_closure || ev.event_type === 'holiday' || ev.event_type === 'closure')
-    if (closure) return { type: 'holiday', title: closure.title }
-    const exam = matching.find(ev => ev.suppresses_lectures || ev.event_type === 'exam')
-    if (exam) return { type: 'exam', title: exam.title }
-    return null
-  }
 
   function triggerPulse(slotId) {
     setPulsingSlot(slotId)
