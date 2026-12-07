@@ -440,9 +440,10 @@ export default function LandingScreen({ onEnter }) {
         .role-cards-grid {
           display: grid;
           grid-template-columns: repeat(3, minmax(0, 1fr));
-          gap: 20px;
+          align-items: start;
+          gap: 22px;
           width: 100%;
-          margin-top: 26px;
+          margin-top: 28px;
         }
 
         @media (max-width: 860px) {
@@ -454,19 +455,19 @@ export default function LandingScreen({ onEnter }) {
 
         .role-card {
           position: relative;
-          background: rgba(255, 255, 255, 0.86);
+          background: rgba(255, 255, 255, 0.88);
           backdrop-filter: blur(22px);
           -webkit-backdrop-filter: blur(22px);
-          border-radius: 22px;
-          border: 1.5px solid rgba(255, 255, 255, 0.95);
-          box-shadow: 0 16px 40px rgba(30, 58, 138, 0.1), 0 2px 8px rgba(30, 58, 138, 0.05);
-          padding: 26px 24px 24px;
+          border-radius: 26px;
+          border: 1.5px solid rgba(255, 255, 255, 0.96);
+          box-shadow: 0 18px 44px rgba(30, 58, 138, 0.1), 0 2px 10px rgba(30, 58, 138, 0.05);
+          padding: 30px 24px 26px;
           display: flex;
           flex-direction: column;
           cursor: pointer;
           transition: transform 0.24s cubic-bezier(0.16, 1, 0.3, 1), box-shadow 0.24s ease, border-color 0.24s ease, background 0.24s ease;
           overflow: hidden;
-          text-align: left;
+          text-align: center;
         }
 
         .role-card:hover {
@@ -522,23 +523,78 @@ export default function LandingScreen({ onEnter }) {
           background: #ffffff;
         }
 
-        .role-icon-box {
-          width: 52px;
-          height: 52px;
-          border-radius: 15px;
+        .role-avatar-wrap {
+          display: flex;
+          flex-direction: column;
+          align-items: center;
+          gap: 12px;
+          margin-bottom: 14px;
+        }
+
+        .role-avatar-ring {
+          width: 92px;
+          height: 92px;
+          border-radius: 50%;
+          padding: 6px;
           display: flex;
           align-items: center;
           justify-content: center;
           background: var(--role-soft-bg);
+          border: 1.5px solid var(--role-soft-border);
+          box-shadow: 0 10px 26px -6px var(--role-shadow);
+          transition: transform 0.25s cubic-bezier(0.16, 1, 0.3, 1), box-shadow 0.25s ease;
+        }
+
+        .role-card:hover .role-avatar-ring,
+        .role-card.active .role-avatar-ring {
+          transform: scale(1.07);
+          box-shadow: 0 14px 32px -4px var(--role-shadow);
+        }
+
+        .role-avatar-circle {
+          width: 100%;
+          height: 100%;
+          border-radius: 50%;
+          background: var(--role-gradient);
+          color: #ffffff;
+          display: flex;
+          align-items: center;
+          justify-content: center;
+          box-shadow: inset 0 2px 4px rgba(255, 255, 255, 0.35);
+        }
+
+        .role-avatar-circle svg {
+          width: 30px;
+          height: 30px;
+        }
+
+        .role-cta-pill {
+          margin-top: 18px;
+          display: inline-flex;
+          align-items: center;
+          justify-content: center;
+          align-self: center;
+          padding: 8px 18px;
+          border-radius: 999px;
+          font-size: 12.5px;
+          font-weight: 700;
           color: var(--role-accent);
-          box-shadow: inset 0 0 0 1px var(--role-soft-border);
+          background: var(--role-soft-bg);
+          border: 1px solid var(--role-soft-border);
+          transition: background 0.18s ease, color 0.18s ease, transform 0.18s ease;
+        }
+
+        .role-card:hover .role-cta-pill {
+          background: var(--role-gradient);
+          color: #ffffff;
+          border-color: transparent;
         }
 
         .role-pill {
           font-size: 11px;
           font-weight: 700;
           letter-spacing: 0.03em;
-          padding: 4px 10px;
+          padding: 4px 11px;
           border-radius: 999px;
           background: var(--role-soft-bg);
           color: var(--role-accent);
@@ -548,6 +604,13 @@ export default function LandingScreen({ onEnter }) {
         .role-form-panel {
           margin-top: 18px;
           padding-top: 16px;
+          border-top: 1px solid #e2e8f0;
+          display: flex;
+          flex-direction: column;
+          gap: 11px;
+          text-align: left;
+          animation: roleFadeUp 0.25s ease forwards;
+        }
           border-top: 1px solid #e2e8f0;
           display: flex;
           flex-direction: column;
@@ -1022,14 +1085,16 @@ export default function LandingScreen({ onEnter }) {
                 }}
               >
                 <div className="role-card-accent-bar" />
-                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 16 }}>
-                  <div className="role-icon-box"><AdminBadgeIcon /></div>
+                <div className="role-avatar-wrap">
+                  <div className="role-avatar-ring">
+                    <div className="role-avatar-circle"><AdminBadgeIcon /></div>
+                  </div>
                   <span className="role-pill">PIN Protected</span>
                 </div>
                 <h2 style={{ margin: 0, fontSize: 19, fontWeight: 800, color: '#0f172a', letterSpacing: '-0.02em' }}>
                   Administrator
                 </h2>
-                <p style={{ margin: '6px 0 0', fontSize: 13, color: '#64748b', lineHeight: 1.55, flex: 1 }}>
+                <p style={{ margin: '6px 0 0', fontSize: 13, color: '#64748b', lineHeight: 1.55 }}>
                   Full control over departments, subjects, constraints, calendar approvals, CP-SAT generation, and publishing.
                 </p>
 
@@ -1059,7 +1124,7 @@ export default function LandingScreen({ onEnter }) {
                     </button>
                   </form>
                 ) : (
-                  <div style={{ marginTop: 18, fontSize: 13, fontWeight: 700, color: '#2563eb' }}>
+                  <div className="role-cta-pill">
                     Select Administrator →
                   </div>
                 )}
@@ -1078,14 +1143,16 @@ export default function LandingScreen({ onEnter }) {
                 }}
               >
                 <div className="role-card-accent-bar" />
-                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 16 }}>
-                  <div className="role-icon-box"><TeacherBadgeIcon /></div>
+                <div className="role-avatar-wrap">
+                  <div className="role-avatar-ring">
+                    <div className="role-avatar-circle"><TeacherBadgeIcon /></div>
+                  </div>
                   <span className="role-pill">Profile + PIN</span>
                 </div>
                 <h2 style={{ margin: 0, fontSize: 19, fontWeight: 800, color: '#0f172a', letterSpacing: '-0.02em' }}>
                   Faculty / Teacher
                 </h2>
-                <p style={{ margin: '6px 0 0', fontSize: 13, color: '#64748b', lineHeight: 1.55, flex: 1 }}>
+                <p style={{ margin: '6px 0 0', fontSize: 13, color: '#64748b', lineHeight: 1.55 }}>
                   View your published teaching schedule, update your slot availability directly for the solver, and check calendar dates.
                 </p>
 
@@ -1188,7 +1255,7 @@ export default function LandingScreen({ onEnter }) {
                     </button>
                   </form>
                 ) : (
-                  <div style={{ marginTop: 18, fontSize: 13, fontWeight: 700, color: '#7c3aed' }}>
+                  <div className="role-cta-pill">
                     Select Faculty →
                   </div>
                 )}
@@ -1207,14 +1274,16 @@ export default function LandingScreen({ onEnter }) {
                 }}
               >
                 <div className="role-card-accent-bar" />
-                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 16 }}>
-                  <div className="role-icon-box"><StudentBadgeIcon /></div>
+                <div className="role-avatar-wrap">
+                  <div className="role-avatar-ring">
+                    <div className="role-avatar-circle"><StudentBadgeIcon /></div>
+                  </div>
                   <span className="role-pill">Open Access</span>
                 </div>
                 <h2 style={{ margin: 0, fontSize: 19, fontWeight: 800, color: '#0f172a', letterSpacing: '-0.02em' }}>
                   Student Portal
                 </h2>
-                <p style={{ margin: '6px 0 0', fontSize: 13, color: '#64748b', lineHeight: 1.55, flex: 1 }}>
+                <p style={{ margin: '6px 0 0', fontSize: 13, color: '#64748b', lineHeight: 1.55 }}>
                   Browse your division's published timetable, classroom &amp; lab locations, makeup lectures, and approved holidays.
                 </p>
 
@@ -1300,7 +1369,7 @@ export default function LandingScreen({ onEnter }) {
                     </button>
                   </form>
                 ) : (
-                  <div style={{ marginTop: 18, fontSize: 13, fontWeight: 700, color: '#059669' }}>
+                  <div className="role-cta-pill">
                     Select Student →
                   </div>
                 )}
