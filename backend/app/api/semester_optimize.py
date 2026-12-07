@@ -209,7 +209,10 @@ def optimize_semester(term_id: int, payload: OptimizeSemesterRequest | None = No
     # rescheduling is solved from the current term data without carrying locks.
 
     makeup_preferences = []
-    baseline_sessions = list(baseline_version.sessions) if baseline_version else []
+    baseline_sessions = [
+        s for s in (baseline_version.sessions if baseline_version else [])
+        if term.start_date <= s.session_date <= term.end_date
+    ]
     if len(baseline_sessions) < 1400:
         try:
             weekly_rows = db.query(Timetable).all()
@@ -317,6 +320,8 @@ def optimize_semester(term_id: int, payload: OptimizeSemesterRequest | None = No
         busy_room = set()
 
         for old in baseline_sessions:
+            if old.session_date < term.start_date or old.session_date > term.end_date:
+                continue
             if is_closed_day(old.session_date):
                 continue
             if is_suppressed_day(old.session_date):
