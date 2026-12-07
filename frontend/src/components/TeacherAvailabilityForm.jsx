@@ -183,7 +183,10 @@ export default function TeacherAvailabilityForm() {
   const [subjects, setSubjects] = useState({})
   const [classesMap, setClassesMap] = useState({})
   const [roomsMap, setRoomsMap] = useState({})
-  const [teacherId, setTeacherId] = useState('')
+  const [teacherId, setTeacherId] = useState(() =>
+    isTeacher && session?.teacherId ? String(session.teacherId) : ''
+  )
+  const [loadingSchedule, setLoadingSchedule] = useState(true)
   const [ruleScope, setRuleScope] = useState('date') // 'date' | 'recurring'
   const [selectedWeekIdx, setSelectedWeekIdx] = useState(0)
   const [message, setMessage] = useState('')
@@ -219,6 +222,12 @@ export default function TeacherAvailabilityForm() {
   }, [currentSelectedWeek])
 
   useEffect(() => {
+    if (isTeacher && session?.teacherId) {
+      setTeacherId(String(session.teacherId))
+    }
+  }, [isTeacher, session?.teacherId])
+
+  useEffect(() => {
     fetchAll()
     const handleUpdate = (e) => {
       fetchAll()
@@ -231,6 +240,7 @@ export default function TeacherAvailabilityForm() {
   }, [])
 
   async function fetchAll() {
+    setLoadingSchedule(true)
     try {
       const [tRes, sRes, rRes, drRes, ttRes, subRes, clsRes, rmRes, termsRes] = await Promise.all([
         axios.get(`${BASE}/teachers`),
@@ -298,11 +308,14 @@ export default function TeacherAvailabilityForm() {
       }
     } catch {
       setError('Could not load data. Make sure the backend is running.')
+    } finally {
+      setLoadingSchedule(false)
     }
   }
 
   const getTeacherName = (id) =>
-    teachers.find(t => t.teacher_id === parseInt(id))?.teacher_name || `Teacher ${id}`
+    teachers.find(t => t.teacher_id === parseInt(id))?.teacher_name ||
+    (isTeacher && session?.teacherName ? session.teacherName : `Teacher ${id}`)
 
   const sortedSlots = [...slots].sort((a, b) =>
     DAYS.indexOf(a.day) - DAYS.indexOf(b.day) || a.period_number - b.period_number
@@ -736,7 +749,7 @@ export default function TeacherAvailabilityForm() {
           FUTURE WEEKS NAVIGATOR (Current Week -> End of Semester)
       ========================================================= */}
 
-      {hasPublishedSemester && futureWeeks.length > 0 && (
+      {futureWeeks.length > 0 && (
         <section className="week-nav-bar">
           <div className="week-nav-left">
             <span className="week-nav-eyebrow">PLANNING WEEK (UPCOMING)</span>
@@ -815,7 +828,7 @@ export default function TeacherAvailabilityForm() {
               </div>
             </div>
 
-            {hasPublishedSemester && currentSelectedWeek && (
+            {currentSelectedWeek && (
               <div className="scope-toggle-group" role="group" aria-label="Availability rule scope">
                 <button
                   type="button"
@@ -996,7 +1009,15 @@ export default function TeacherAvailabilityForm() {
             )}
           </div>
 
-          {assignedLectures.length === 0 ? (
+          {loadingSchedule && assignedLectures.length === 0 ? (
+            <div className="empty-state">
+              <div className="empty-icon">
+                <Icon name="book" size={26} />
+              </div>
+              <h3>Loading schedule…</h3>
+              <p>Syncing with the published semester timetable.</p>
+            </div>
+          ) : assignedLectures.length === 0 ? (
             <div className="empty-state">
               <div className="empty-icon">
                 <Icon name="book" size={26} />
