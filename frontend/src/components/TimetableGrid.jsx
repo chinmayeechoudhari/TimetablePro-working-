@@ -587,27 +587,82 @@ export default function TimetableGrid() {
 
       {/* BODY → DAYS AS ROWS */}
       <tbody>
-        {activeDays.map((day, di) => (
+        {activeDays.map((day, di) => {
+          const dayDate = dateForWeekday(day)
+          const dayStr = dateKey(dayDate)
+          const isToday = dayStr === todayKey
+          const calState = dayCalendarState(dayDate)
+          const isClosed = calState.closures.length > 0
+          const isSuppressed = !isClosed && calState.suppressed.length > 0
+
+          return (
           <tr key={day}>
 
             {/* DAY LABEL */}
-            <td className="tt-day-cell" style={dateKey(dateForWeekday(day)) === todayKey ? { background: '#dbeafe', color: '#1d4ed8', fontWeight: 800 } : undefined}>
+            <td className="tt-day-cell" style={isToday ? { background: '#dbeafe', color: '#1d4ed8', fontWeight: 800 } : undefined}>
               <div>{day}</div>
-              <div style={{ fontSize: 11, fontWeight: 600, marginTop: 4, color: dateKey(dateForWeekday(day)) === todayKey ? '#1d4ed8' : '#64748b' }}>
-                {dateForWeekday(day).toLocaleDateString('en-IN', { day: 'numeric', month: 'short' })}
-                {dateKey(dateForWeekday(day)) === todayKey ? ' · TODAY' : ''}
+              <div style={{ fontSize: 11, fontWeight: 600, marginTop: 4, color: isToday ? '#1d4ed8' : '#64748b' }}>
+                {dayDate.toLocaleDateString('en-IN', { day: 'numeric', month: 'short' })}
+                {isToday ? ' · TODAY' : ''}
               </div>
-              {dayCalendarState(dateForWeekday(day)).closures.map(event => <div key={event.event_id} title={event.title} style={{ fontSize: 9, marginTop: 4, padding: '3px 4px', borderRadius: 4, background: '#ffe4e6', color: '#9f1239' }}>{event.title} · NO CLASSES</div>)}
-              {dayCalendarState(dateForWeekday(day)).suppressed.map(event => <div key={event.event_id} title={event.title} style={{ fontSize: 9, marginTop: 4, padding: '3px 4px', borderRadius: 4, background: '#fef3c7', color: '#92400e', border: '1px solid #fde68a' }}>{event.title} · NO LECTURES</div>)}
-              {dayCalendarState(dateForWeekday(day)).workingOverride && <div style={{ fontSize: 9, marginTop: 4, padding: '3px 4px', borderRadius: 4, background: '#dcfce7', color: '#166534' }}>Approved working day</div>}
+              {isClosed && (
+                <div style={{ fontSize: 9.5, fontWeight: 700, marginTop: 5, padding: '2px 7px', borderRadius: 999, background: '#ffe4e6', color: '#9f1239', display: 'inline-block', maxWidth: '100%', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                  Holiday
+                </div>
+              )}
+              {isSuppressed && (
+                <div style={{ fontSize: 9.5, fontWeight: 700, marginTop: 5, padding: '2px 7px', borderRadius: 999, background: '#fef3c7', color: '#92400e', border: '1px solid #fde68a', display: 'inline-block', maxWidth: '100%', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                  No Lectures
+                </div>
+              )}
+              {calState.workingOverride && (
+                <div style={{ fontSize: 9.5, fontWeight: 700, marginTop: 5, padding: '2px 7px', borderRadius: 999, background: '#dcfce7', color: '#166534', display: 'inline-block' }}>
+                  Working Day
+                </div>
+              )}
             </td>
 
-            {/* PERIOD CELLS */}
-            {activePeriods.map((period, pi) => {
-              const calState = dayCalendarState(dateForWeekday(day))
-              const closureEvents = calState.closures
-              const suppressedEvents = calState.suppressed
-              const entry = (closureEvents.length || suppressedEvents.length) ? null : getCell(fKey, fVal, day, period)
+            {/* FULL-ROW BANNER FOR HOLIDAY / EXAM SUPPRESSION */}
+            {(isClosed || isSuppressed) ? (
+              <td colSpan={activePeriods.length} className="tt-td" style={{ padding: '10px 14px' }}>
+                <div style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  gap: 10,
+                  flexWrap: 'wrap',
+                  padding: '14px 18px',
+                  borderRadius: 12,
+                  background: isClosed
+                    ? 'linear-gradient(135deg, #fff1f2 0%, #ffe4e6 100%)'
+                    : 'linear-gradient(135deg, #fffbeb 0%, #fef3c7 100%)',
+                  border: isClosed ? '1px solid #fecdd3' : '1px solid #fde68a',
+                  color: isClosed ? '#9f1239' : '#92400e',
+                }}>
+                  <span style={{
+                    fontSize: 11,
+                    fontWeight: 800,
+                    padding: '3px 9px',
+                    borderRadius: 999,
+                    background: isClosed ? '#fecdd3' : '#fde68a',
+                    color: isClosed ? '#881337' : '#78350f',
+                    letterSpacing: '0.03em',
+                    textTransform: 'uppercase',
+                  }}>
+                    {isClosed ? '🏖️ Campus Closed' : '📝 Assessment / Exam'}
+                  </span>
+                  <span style={{ fontSize: 13.5, fontWeight: 750 }}>
+                    {isClosed ? calState.closures.map(e => e.title).join(' · ') : calState.suppressed.map(e => e.title).join(' · ')}
+                  </span>
+                  <span style={{ fontSize: 12, opacity: 0.85, fontWeight: 500 }}>
+                    {isClosed ? '— No regular classes scheduled' : '— Regular lectures suspended'}
+                  </span>
+                </div>
+              </td>
+            ) : (
+            /* PERIOD CELLS */
+            activePeriods.map((period, pi) => {
+              const entry = getCell(fKey, fVal, day, period)
               const color = entry
                 ? (subjectColors[entry.subject_id] || COLORS[0])
                 : null
@@ -696,18 +751,16 @@ export default function TimetableGrid() {
                         </div>
                       )}
                     </div>
-                  ) : closureEvents.length ? (
-                    <div className="tt-empty-cell" style={{ background: '#fff1f2', color: '#9f1239', fontSize: 11, fontWeight: 650, padding: 6, borderRadius: 6 }}>{closureEvents[0].title}</div>
-                  ) : suppressedEvents.length ? (
-                    <div className="tt-empty-cell" style={{ background: '#fefce8', color: '#92400e', fontSize: 11, fontWeight: 650, padding: 6, borderRadius: 6, border: '1px dashed #fde047' }}>{suppressedEvents[0].title} (No Lectures)</div>
                   ) : (
                     <div className="tt-empty-cell">—</div>
                   )}
                 </td>
               )
-            })}
+            })
+            )}
           </tr>
-        ))}
+          )
+        })}
       </tbody>
     </table>
   )
