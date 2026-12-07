@@ -615,12 +615,6 @@ export default function LandingScreen({ onEnter }) {
           text-align: left;
           animation: roleFadeUp 0.25s ease forwards;
         }
-          border-top: 1px solid #e2e8f0;
-          display: flex;
-          flex-direction: column;
-          gap: 11px;
-          animation: roleFadeUp 0.25s ease forwards;
-        }
 
         .role-input, .role-select {
           display: block;
@@ -642,6 +636,74 @@ export default function LandingScreen({ onEnter }) {
           border-color: var(--role-accent);
           background: #ffffff;
           box-shadow: 0 0 0 3px var(--role-soft-bg);
+        }
+
+        .role-passcode-box {
+          padding: 14px 16px;
+          border-radius: 14px;
+          background: var(--role-soft-bg);
+          border: 1.5px solid var(--role-soft-border);
+          display: flex;
+          flex-direction: column;
+          gap: 9px;
+        }
+
+        .role-passcode-header {
+          display: flex;
+          align-items: center;
+          justify-content: space-between;
+          gap: 8px;
+        }
+
+        .role-passcode-title {
+          display: inline-flex;
+          align-items: center;
+          gap: 6px;
+          font-size: 12px;
+          font-weight: 800;
+          letter-spacing: 0.04em;
+          text-transform: uppercase;
+          color: var(--role-accent);
+        }
+
+        .role-passcode-hint {
+          font-size: 11px;
+          font-weight: 700;
+          padding: 2px 8px;
+          border-radius: 999px;
+          background: #ffffff;
+          color: var(--role-accent);
+          border: 1px solid var(--role-soft-border);
+        }
+
+        .role-pin-input {
+          display: block;
+          width: 100%;
+          box-sizing: border-box;
+          border: 2px solid var(--role-accent);
+          border-radius: 11px;
+          padding: 12px 14px;
+          font-size: 17px;
+          font-weight: 800;
+          letter-spacing: 0.25em;
+          text-align: center;
+          color: #0f172a;
+          background: #ffffff;
+          outline: none;
+          box-shadow: 0 4px 14px -4px var(--role-shadow);
+          transition: box-shadow 0.15s ease, transform 0.12s ease;
+          font-family: inherit;
+        }
+
+        .role-pin-input::placeholder {
+          font-size: 13px;
+          font-weight: 600;
+          letter-spacing: 0.04em;
+          color: #94a3b8;
+        }
+
+        .role-pin-input:focus {
+          box-shadow: 0 0 0 4px var(--role-soft-bg), 0 6px 18px -4px var(--role-shadow);
         }
 
         .role-submit-btn {
@@ -1327,24 +1389,29 @@ export default function LandingScreen({ onEnter }) {
 
                     <form onSubmit={handleRoleSubmit} style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
                       {selectedRole === 'admin' && (
-                        <>
-                          <label style={{ fontSize: 12, fontWeight: 700, color: '#334155' }}>
-                            Admin Passcode
-                            <input
-                              type="password"
-                              inputMode="numeric"
-                              className="role-input"
-                              style={{ marginTop: 6 }}
-                              placeholder="Enter 4-digit PIN"
-                              value={pin}
-                              onChange={e => { setPin(e.target.value); setAuthError('') }}
-                              autoFocus
-                            />
-                          </label>
-                          <div style={{ fontSize: 11.5, color: '#64748b' }}>
-                            Default demo PIN: <strong style={{ color: '#1d4ed8' }}>{ROLE_PINS.admin}</strong>
+                        <div className="role-passcode-box">
+                          <div className="role-passcode-header">
+                            <span className="role-passcode-title">
+                              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round">
+                                <rect x="3" y="11" width="18" height="11" rx="2" />
+                                <path d="M7 11V7a5 5 0 0 1 10 0v4" />
+                              </svg>
+                              Admin Passcode
+                            </span>
+                            <span className="role-passcode-hint">
+                              Demo PIN: {ROLE_PINS.admin}
+                            </span>
                           </div>
-                        </>
+                          <input
+                            type="password"
+                            inputMode="numeric"
+                            className="role-pin-input"
+                            placeholder="••••  Enter 4-digit PIN"
+                            value={pin}
+                            onChange={e => { setPin(e.target.value); setAuthError('') }}
+                            autoFocus
+                          />
+                        </div>
                       )}
 
                       {selectedRole === 'teacher' && (
@@ -1424,20 +1491,27 @@ export default function LandingScreen({ onEnter }) {
                             </div>
                           </div>
 
-                          <label style={{ fontSize: 12, fontWeight: 700, color: '#334155' }}>
-                            Teacher Passcode
+                          <div className="role-passcode-box">
+                            <div className="role-passcode-header">
+                              <span className="role-passcode-title">
+                                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round">
+                                  <rect x="3" y="11" width="18" height="11" rx="2" />
+                                  <path d="M7 11V7a5 5 0 0 1 10 0v4" />
+                                </svg>
+                                Teacher Passcode
+                              </span>
+                              <span className="role-passcode-hint">
+                                Demo PIN: {ROLE_PINS.teacher}
+                              </span>
+                            </div>
                             <input
                               type="password"
                               inputMode="numeric"
-                              className="role-input"
-                              style={{ marginTop: 6 }}
-                              placeholder="Enter 4-digit PIN"
+                              className="role-pin-input"
+                              placeholder="••••  Enter 4-digit PIN"
                               value={pin}
                               onChange={e => { setPin(e.target.value); setAuthError('') }}
                             />
-                          </label>
-                          <div style={{ fontSize: 11.5, color: '#64748b' }}>
-                            Default demo PIN: <strong style={{ color: '#6d28d9' }}>{ROLE_PINS.teacher}</strong>
                           </div>
                         </>
                       )}
