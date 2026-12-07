@@ -77,6 +77,10 @@ def solve_semester_schedule(data: dict, max_time_seconds: float = 30.0) -> dict:
     events = list(data.get("events", []))
     teacher_subjects = set(tuple(x) for x in data.get("teacher_subjects", []))
     unavailable = set(tuple(x) for x in data.get("unavailable_pairs", []))
+    unavailable_dates = set(
+        (tid, d.isoformat() if hasattr(d, "isoformat") else str(d), sid)
+        for tid, d, sid in data.get("unavailable_date_pairs", [])
+    )
     locked = [x for x in data.get("locked_sessions", []) if x.get("is_locked")]
     makeup_preferences = list(data.get("makeup_preferences", []))
     is_rescheduling_mode = bool(makeup_preferences)
@@ -173,8 +177,13 @@ def solve_semester_schedule(data: dict, max_time_seconds: float = 30.0) -> dict:
                     if not is_consecutive:
                         continue
 
+                    day_iso = day.isoformat()
                     for teacher in eligible_teachers:
-                        if any((teacher["teacher_id"], s["slot_id"]) in unavailable for s in block_slots):
+                        if any(
+                            (teacher["teacher_id"], s["slot_id"]) in unavailable
+                            or (teacher["teacher_id"], day_iso, s["slot_id"]) in unavailable_dates
+                            for s in block_slots
+                        ):
                             continue
 
                         for room in eligible_rooms:

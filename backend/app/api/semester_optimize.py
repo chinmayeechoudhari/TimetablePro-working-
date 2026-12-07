@@ -11,7 +11,7 @@ from sqlalchemy.orm import Session, selectinload
 
 from app.core.config import get_db
 from app.models.calendar import AcademicTerm, CalendarEvent
-from app.models.models import (Constraint, Room, Subject, SubjectDefinition, Teacher, TeacherAvailability, TeachingAssignment, TimeSlot, Timetable)
+from app.models.models import (Constraint, Room, Subject, SubjectDefinition, Teacher, TeacherAvailability, TeacherDateUnavailability, TeachingAssignment, TimeSlot, Timetable)
 from app.models.semester import ScheduledSession, TimetableVersion
 from app.constraints.schemas import GeneratedConstraint
 from app.constraints.resolver import EntityResolutionError
@@ -164,6 +164,11 @@ def optimize_semester(term_id: int, payload: OptimizeSemesterRequest | None = No
     } for event in events]
 
     availability = db.query(TeacherAvailability).filter(TeacherAvailability.is_available.is_(False)).all()
+    date_availability = db.query(TeacherDateUnavailability).filter(
+        TeacherDateUnavailability.is_available.is_(False),
+        TeacherDateUnavailability.date >= term.start_date,
+        TeacherDateUnavailability.date <= term.end_date,
+    ).all()
     latest = db.query(TimetableVersion).filter(
         TimetableVersion.term_id == term_id,
     ).order_by(TimetableVersion.version_number.desc()).first()
@@ -559,6 +564,7 @@ def optimize_semester(term_id: int, payload: OptimizeSemesterRequest | None = No
                 "rooms": [{"room_id": r.room_id, "room_type": r.room_type} for r in rooms],
                 "teacher_subjects": teacher_subject_pairs,
                 "unavailable_pairs": [(row.teacher_id, row.slot_id) for row in availability],
+                "unavailable_date_pairs": [(row.teacher_id, row.date.isoformat(), row.slot_id) for row in date_availability],
                 "makeup_preferences": makeup_preferences,
             }, max_time_seconds=max_time_seconds)
         except (ValueError, TypeError, KeyError, NotImplementedError, EntityResolutionError) as exc:

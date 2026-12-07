@@ -223,7 +223,7 @@ def test_working_days_accepts_valid_configured_days():
 
 def _persistence_db(monkeypatch, solver_result):
     from app.models.calendar import CalendarEvent
-    from app.models.models import Room, Subject, SubjectDefinition, Teacher, TeacherAvailability, TeachingAssignment, TimeSlot
+    from app.models.models import Room, Subject, SubjectDefinition, Teacher, TeacherAvailability, TeacherDateUnavailability, TeachingAssignment, TimeSlot
     from app.models.semester import ScheduledSession, TimetableVersion
     import app.api.semester_optimize as api
 
@@ -245,6 +245,7 @@ def _persistence_db(monkeypatch, solver_result):
         Room: FakeQuery(all_rows=[SimpleNamespace(room_id=5, room_type="classroom")]),
         CalendarEvent: FakeQuery(all_rows=[]),
         TeacherAvailability: FakeQuery(all_rows=[]),
+        TeacherDateUnavailability: FakeQuery(all_rows=[]),
         TimetableVersion: FakeQuery(first=None),
     }
     db = Mock()

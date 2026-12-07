@@ -203,3 +203,14 @@ def test_duplicate_slot_records_cannot_create_same_period_collision():
         for item in result["sessions"]
     ]
     assert len(occupied) == len(set(occupied))
+
+
+def test_date_specific_teacher_unavailability_blocks_only_that_date():
+    data = _base_data()
+    data["unavailable_date_pairs"] = [(20, "2026-10-19", 1)]
+    result = solve_semester_schedule(data)
+    assert result["status"] in {"optimal", "feasible"}
+    assert all(
+        not (s["teacher_id"] == 20 and s["session_date"] == "2026-10-19" and s["slot_id"] == 1)
+        for s in result["sessions"]
+    )

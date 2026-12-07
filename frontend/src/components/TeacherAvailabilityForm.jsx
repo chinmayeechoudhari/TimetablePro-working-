@@ -1,10 +1,52 @@
-import { useState, useEffect } from 'react'
+import { useState, useEffect, useMemo } from 'react'
 import axios from 'axios'
 import { useRole } from '../context/RoleContext'
 
 import { API_BASE } from '../lib/config'
 const BASE = API_BASE
 const DAYS = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday']
+
+function formatDateKey(d) {
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
+}
+
+function formatShortDate(dateStr) {
+  if (!dateStr) return ''
+  return new Date(`${dateStr}T12:00:00`).toLocaleDateString('en-GB', { day: 'numeric', month: 'short' })
+}
+
+function getFutureSemesterWeeks(startDateStr, endDateStr, todayKey) {
+  if (!startDateStr || !endDateStr) return []
+  const start = new Date(`${startDateStr}T12:00:00`)
+  const end = new Date(`${endDateStr}T12:00:00`)
+  const dow = start.getDay()
+  const monday = new Date(start)
+  monday.setDate(start.getDate() - ((dow + 6) % 7))
+
+  const weeks = []
+  let idx = 1
+  const cur = new Date(monday)
+  while (cur <= end) {
+    const mon = new Date(cur)
+    const sat = new Date(cur)
+    sat.setDate(sat.getDate() + 5)
+    const monKey = formatDateKey(mon)
+    const satKey = formatDateKey(sat)
+    if (satKey >= todayKey) {
+      const fmt = (d) => d.toLocaleDateString('en-GB', { day: 'numeric', month: 'short' })
+      weeks.push({
+        weekNumber: idx,
+        mondayKey: monKey,
+        saturdayKey: satKey,
+        label: `Week ${idx}: ${fmt(mon)} – ${fmt(sat)}`,
+        isCurrent: todayKey >= monKey && todayKey <= satKey,
+      })
+    }
+    cur.setDate(cur.getDate() + 7)
+    idx++
+  }
+  return weeks
+}
 
 function Icon({ name, size = 20, stroke = 1.9 }) {
   const common = {
@@ -133,13 +175,48 @@ export default function TeacherAvailabilityForm() {
   const [teachers, setTeachers] = useState([])
   const [slots, setSlots] = useState([])
   const [records, setRecords] = useState([])
+  const [dateRecords, setDateRecords] = useState([])
   const [timetable, setTimetable] = useState([])
+  const [hasPublishedSemester, setHasPublishedSemester] = useState(false)
+  const [activeTerm, setActiveTerm] = useState(null)
+  const [calendarEvents, setCalendarEvents] = useState([])
   const [subjects, setSubjects] = useState({})
+  const [classesMap, setClassesMap] = useState({})
+  const [roomsMap, setRoomsMap] = useState({})
   const [teacherId, setTeacherId] = useState('')
+  const [ruleScope, setRuleScope] = useState('date') // 'date' | 'recurring'
+  const [selectedWeekIdx, setSelectedWeekIdx] = useState(0)
   const [message, setMessage] = useState('')
   const [error, setError] = useState('')
   const [pulsingSlot, setPulsingSlot] = useState(null)
   const [busyDay, setBusyDay] = useState(null)
+
+  const todayKey = useMemo(() => formatDateKey(new Date()), [])
+
+  const futureWeeks = useMemo(
+    () => getFutureSemesterWeeks(activeTerm?.start_date, activeTerm?.end_date, todayKey),
+    [activeTerm?.start_date, activeTerm?.end_date, todayKey]
+  )
+
+  useEffect(() => {
+    if (selectedWeekIdx >= futureWeeks.length && futureWeeks.length > 0) {
+      setSelectedWeekIdx(0)
+    }
+  }, [futureWeeks.length, selectedWeekIdx])
+
+  const currentSelectedWeek = futureWeeks[selectedWeekIdx] || null
+
+  const weekDateMap = useMemo(() => {
+    const map = {}
+    if (!currentSelectedWeek) return map
+    const mon = new Date(`${currentSelectedWeek.mondayKey}T12:00:00`)
+    DAYS.forEach((day, idx) => {
+      const d = new Date(mon)
+      d.setDate(mon.getDate() + idx)
+      map[day] = formatDateKey(d)
+    })
+    return map
+  }, [currentSelectedWeek])
 
   useEffect(() => {
     fetchAll()
@@ -155,20 +232,65 @@ export default function TeacherAvailabilityForm() {
 
   async function fetchAll() {
     try {
-      const [tRes, sRes, rRes, ttRes, subRes] = await Promise.all([
+      const [tRes, sRes, rRes, drRes, ttRes, subRes, clsRes, rmRes, termsRes] = await Promise.all([
         axios.get(`${BASE}/teachers`),
         axios.get(`${BASE}/timeslots`),
         axios.get(`${BASE}/teacher-availabilities`),
+        axios.get(`${BASE}/teacher-availabilities/dates`).catch(() => ({ data: [] })),
         axios.get(`${BASE}/timetable`),
         axios.get(`${BASE}/subjects`),
+        axios.get(`${BASE}/classes`).catch(() => ({ data: [] })),
+        axios.get(`${BASE}/rooms`).catch(() => ({ data: [] })),
+        axios.get(`${BASE}/calendar/terms`).catch(() => ({ data: [] })),
       ])
       setTeachers(tRes.data)
       setSlots(sRes.data)
       setRecords(rRes.data)
-      setTimetable(ttRes.data)
+      setDateRecords(drRes.data || [])
+
       const subMap = {}
       subRes.data.forEach(s => { subMap[s.subject_id] = s.subject_name })
       setSubjects(subMap)
+
+      const cMap = {}
+      ;(clsRes.data || []).forEach(c => { cMap[c.class_id] = c.class_name })
+      setClassesMap(cMap)
+
+      const rMap = {}
+      ;(rmRes.data || []).forEach(r => { rMap[r.room_id] = r.room_number })
+      setRoomsMap(rMap)
+
+      const terms = termsRes.data || []
+      const term = terms.find(t => t.status === 'active') || terms[0] || null
+      setActiveTerm(term)
+
+      let loadedSemester = false
+      if (term?.term_id) {
+        const [versRes, evRes] = await Promise.all([
+          axios.get(`${BASE}/semester/terms/${term.term_id}/versions`).catch(() => ({ data: [] })),
+          axios.get(`${BASE}/calendar/terms/${term.term_id}/events`).catch(() => ({ data: [] })),
+        ])
+        setCalendarEvents((evRes.data || []).filter(e => e.approval_status === 'approved'))
+        const versions = versRes.data || []
+        const publishedVer = versions.find(v => v.status === 'published')
+        const chosen = isTeacher ? publishedVer : (publishedVer || versions[0])
+        if (chosen) {
+          loadedSemester = true
+          setTimetable((chosen.sessions || []).map(s => ({
+            ...s,
+            session_date: s.date || s.session_date,
+          })))
+        } else if (isTeacher) {
+          loadedSemester = true
+          setTimetable([])
+        }
+      }
+
+      setHasPublishedSemester(loadedSemester)
+      if (!loadedSemester) {
+        setTimetable(ttRes.data)
+      }
+
       if (isTeacher && session?.teacherId) {
         setTeacherId(String(session.teacherId))
       } else if (tRes.data.length > 0 && !teacherId) {
@@ -186,27 +308,71 @@ export default function TeacherAvailabilityForm() {
     DAYS.indexOf(a.day) - DAYS.indexOf(b.day) || a.period_number - b.period_number
   )
 
-  // Slots where this teacher is currently assigned in the timetable
-  const assignedSlotIds = new Set(
-    timetable
-      .filter(e => e.teacher_id === parseInt(teacherId))
-      .map(e => e.slot_id)
-  )
+  // Week-scoped sessions for selected teacher (from published semester timetable if available, else legacy)
+  const weekDatesSet = useMemo(() => new Set(Object.values(weekDateMap)), [weekDateMap])
 
-  // Unavailability rules for selected teacher
+  const teacherWeekSessions = useMemo(() => {
+    const tid = parseInt(teacherId)
+    if (!tid) return []
+    return timetable.filter(e => {
+      if (e.teacher_id !== tid) return false
+      if (e.session_status === 'cancelled') return false
+      if (hasPublishedSemester && weekDatesSet.size > 0) {
+        return weekDatesSet.has(e.session_date)
+      }
+      return true
+    })
+  }, [timetable, teacherId, hasPublishedSemester, weekDatesSet])
+
+  // Slots where this teacher is currently assigned in the selected week
+  const assignedSlotIds = new Set(teacherWeekSessions.map(e => e.slot_id))
+
+  // Recurring unavailability rules for selected teacher
   const teacherRules = records.filter(
     r => r.teacher_id === parseInt(teacherId) && !r.is_available
   )
   const unavailableSlotIds = new Set(teacherRules.map(r => r.slot_id))
+
+  // Date-specific unavailability rules for selected teacher (future dates)
+  const teacherDateRules = dateRecords.filter(
+    r => r.teacher_id === parseInt(teacherId) && !r.is_available && r.date >= todayKey
+  )
+  const dateUnavailableKeys = new Set(teacherDateRules.map(r => `${r.date}|${r.slot_id}`))
+
+  function dayCalendarStatus(dateStr) {
+    if (!dateStr) return null
+    const matching = calendarEvents.filter(ev => ev.start_date <= dateStr && ev.end_date >= dateStr)
+    const closure = matching.find(ev => ev.is_closure || ev.event_type === 'holiday' || ev.event_type === 'closure')
+    if (closure) return { type: 'holiday', title: closure.title }
+    const exam = matching.find(ev => ev.suppresses_lectures || ev.event_type === 'exam')
+    if (exam) return { type: 'exam', title: exam.title }
+    return null
+  }
 
   function triggerPulse(slotId) {
     setPulsingSlot(slotId)
     setTimeout(() => setPulsingSlot(current => (current === slotId ? null : current)), 380)
   }
 
-  async function markUnavailable(slotId) {
+  async function markUnavailable(slotId, dateStr) {
     setMessage(''); setError('')
     triggerPulse(slotId)
+
+    if (ruleScope === 'date' && dateStr) {
+      try {
+        await axios.post(`${BASE}/teacher-availabilities/dates`, {
+          teacher_id: parseInt(teacherId),
+          date: dateStr,
+          slot_id: slotId,
+          is_available: false,
+        })
+        setMessage(`Marked unavailable on ${formatShortDate(dateStr)}`)
+        fetchAll()
+      } catch (err) {
+        setError(err.response?.data?.detail || 'Error setting date availability')
+      }
+      return
+    }
 
     const alreadyExists = records.find(
       r => r.teacher_id === parseInt(teacherId) && r.slot_id === slotId
@@ -224,41 +390,68 @@ export default function TeacherAvailabilityForm() {
           is_available: false
         })
       }
-      setMessage('Marked unavailable')
+      setMessage('Marked unavailable (weekly recurring rule)')
       fetchAll()
     } catch (err) {
       setError(err.response?.data?.detail || 'Error setting availability')
     }
   }
 
-  async function removeRule(slotId) {
+  async function removeRule(slotId, dateStr, isDateRule) {
     setMessage(''); setError('')
     triggerPulse(slotId)
 
     try {
-      await axios.delete(`${BASE}/teacher-availabilities/${teacherId}/${slotId}`)
-      setMessage('Unavailability rule removed')
+      if (isDateRule && dateStr) {
+        await axios.delete(`${BASE}/teacher-availabilities/dates/${teacherId}/${dateStr}/${slotId}`)
+        setMessage(`Removed rule for ${formatShortDate(dateStr)}`)
+      } else {
+        await axios.delete(`${BASE}/teacher-availabilities/${teacherId}/${slotId}`)
+        setMessage('Weekly unavailability rule removed')
+      }
       fetchAll()
     } catch (err) {
       setError(err.response?.data?.detail || 'Error removing rule')
     }
   }
 
-  // Toggle an entire day: if every period in the day is already marked
-  // unavailable, restore the whole day; otherwise mark every remaining
-  // period in that day unavailable.
-  async function toggleDayUnavailable(day) {
+  async function toggleDayUnavailable(day, dateStr) {
     setMessage(''); setError('')
 
     const daySlots = sortedSlots.filter(s => s.day === day)
     if (daySlots.length === 0) return
 
-    const allUnavailable = daySlots.every(s => unavailableSlotIds.has(s.slot_id))
+    const useDateMode = ruleScope === 'date' && Boolean(dateStr)
+    const allUnavailable = useDateMode
+      ? daySlots.every(s => dateUnavailableKeys.has(`${dateStr}|${s.slot_id}`))
+      : daySlots.every(s => unavailableSlotIds.has(s.slot_id))
 
     setBusyDay(day)
 
     try {
-      if (allUnavailable) {
+      if (useDateMode) {
+        if (allUnavailable) {
+          await Promise.all(
+            daySlots.map(s =>
+              axios.delete(`${BASE}/teacher-availabilities/dates/${teacherId}/${dateStr}/${s.slot_id}`).catch(() => {})
+            )
+          )
+          setMessage(`${day} (${formatShortDate(dateStr)}) marked fully available`)
+        } else {
+          await Promise.all(
+            daySlots.map(s => {
+              if (dateUnavailableKeys.has(`${dateStr}|${s.slot_id}`)) return Promise.resolve()
+              return axios.post(`${BASE}/teacher-availabilities/dates`, {
+                teacher_id: parseInt(teacherId),
+                date: dateStr,
+                slot_id: s.slot_id,
+                is_available: false,
+              })
+            })
+          )
+          setMessage(`${day} (${formatShortDate(dateStr)}) marked fully unavailable`)
+        }
+      } else if (allUnavailable) {
         await Promise.all(
           daySlots.map(s =>
             axios.delete(`${BASE}/teacher-availabilities/${teacherId}/${s.slot_id}`)
@@ -299,9 +492,8 @@ export default function TeacherAvailabilityForm() {
     }
   }
 
-  // Assigned lectures for selected teacher (for the side panel)
-  const assignedLectures = timetable
-    .filter(e => e.teacher_id === parseInt(teacherId))
+  // Assigned lectures for selected teacher in selected week (for the side panel)
+  const assignedLectures = teacherWeekSessions
     .map(e => {
       const slot = slots.find(s => s.slot_id === e.slot_id)
       return { ...e, slot }
@@ -313,7 +505,11 @@ export default function TeacherAvailabilityForm() {
     )
 
   const hasTeacher = !!teacherId
-  const conflictCount = teacherRules.filter(r => assignedSlotIds.has(r.slot_id)).length
+  const totalRuleCount = teacherRules.length + teacherDateRules.length
+  const conflictCount = assignedLectures.filter(e => {
+    const dStr = e.session_date || weekDateMap[e.slot?.day]
+    return unavailableSlotIds.has(e.slot_id) || (dStr && dateUnavailableKeys.has(`${dStr}|${e.slot_id}`))
+  }).length
 
   return (
     <div className="availability-page">
@@ -361,7 +557,7 @@ export default function TeacherAvailabilityForm() {
           whenever this teacher has active unavailability rules.
       ========================================================= */}
 
-      {hasTeacher && teacherRules.length > 0 && (
+      {hasTeacher && totalRuleCount > 0 && (
         <div className={`regen-banner ${conflictCount > 0 ? 'regen-urgent' : ''}`}>
           <div className="regen-icon">
             <span className="regen-icon-halo" />
@@ -429,10 +625,10 @@ export default function TeacherAvailabilityForm() {
             </div>
           )}
 
-          {teacherRules.length > 0 && (
+          {totalRuleCount > 0 && (
             <div className="badge-pill badge-red">
               <Icon name="ban" size={13} />
-              {teacherRules.length} unavailability rule{teacherRules.length !== 1 ? 's' : ''}
+              {totalRuleCount} unavailability rule{totalRuleCount !== 1 ? 's' : ''}
             </div>
           )}
         </div>
@@ -475,7 +671,7 @@ export default function TeacherAvailabilityForm() {
             </div>
             <div>
               <div className="stat-label">UNAVAILABILITY RULES</div>
-              <div className="stat-number">{teacherRules.length}</div>
+              <div className="stat-number">{totalRuleCount}</div>
             </div>
             <div className="stat-decoration">
               <svg width="120" height="40" viewBox="0 0 120 40" preserveAspectRatio="none">
@@ -537,6 +733,63 @@ export default function TeacherAvailabilityForm() {
 
 
       {/* =========================================================
+          FUTURE WEEKS NAVIGATOR (Current Week -> End of Semester)
+      ========================================================= */}
+
+      {hasPublishedSemester && futureWeeks.length > 0 && (
+        <section className="week-nav-bar">
+          <div className="week-nav-left">
+            <span className="week-nav-eyebrow">PLANNING WEEK (UPCOMING)</span>
+            <div className="week-nav-controls">
+              <button
+                type="button"
+                className="week-nav-btn"
+                disabled={selectedWeekIdx <= 0}
+                onClick={() => setSelectedWeekIdx(i => Math.max(0, i - 1))}
+              >
+                ‹ Prev
+              </button>
+              <select
+                className="week-nav-select"
+                value={selectedWeekIdx}
+                onChange={e => setSelectedWeekIdx(Number(e.target.value))}
+              >
+                {futureWeeks.map((w, idx) => (
+                  <option key={w.mondayKey} value={idx}>
+                    {w.label}{w.isCurrent ? ' • (Current Week)' : ''}
+                  </option>
+                ))}
+              </select>
+              <button
+                type="button"
+                className="week-nav-btn"
+                disabled={selectedWeekIdx >= futureWeeks.length - 1}
+                onClick={() => setSelectedWeekIdx(i => Math.min(futureWeeks.length - 1, i + 1))}
+              >
+                Next ›
+              </button>
+              {selectedWeekIdx !== 0 && (
+                <button
+                  type="button"
+                  className="week-jump-btn"
+                  onClick={() => setSelectedWeekIdx(0)}
+                >
+                  Jump to Current Week
+                </button>
+              )}
+            </div>
+          </div>
+
+          <div className="week-nav-right">
+            <span className="week-sync-pill">
+              <Icon name="check" size={12} />
+              Synced with Published Semester Timetable
+            </span>
+          </div>
+        </section>
+      )}
+
+      {/* =========================================================
           MAIN LAYOUT
       ========================================================= */}
 
@@ -546,7 +799,7 @@ export default function TeacherAvailabilityForm() {
 
         <div className={`form-card picker-card ${!hasTeacher ? 'picker-card-disabled' : ''}`}>
 
-          <div className="form-header">
+          <div className="form-header" style={{ flexWrap: 'wrap', gap: 12 }}>
             <div className="form-title-group">
               <div className="form-icon">
                 <Icon name="grid" size={22} />
@@ -554,9 +807,32 @@ export default function TeacherAvailabilityForm() {
 
               <div>
                 <div className="form-heading">Mark Unavailable Slots</div>
-                <div className="form-sub">Click any period to toggle its unavailability rule.</div>
+                <div className="form-sub">
+                  {ruleScope === 'date' && currentSelectedWeek
+                    ? `Editing specific dates in ${currentSelectedWeek.label}.`
+                    : 'Editing recurring weekly template rules across the semester.'}
+                </div>
               </div>
             </div>
+
+            {hasPublishedSemester && currentSelectedWeek && (
+              <div className="scope-toggle-group" role="group" aria-label="Availability rule scope">
+                <button
+                  type="button"
+                  className={`scope-toggle-btn ${ruleScope === 'date' ? 'active' : ''}`}
+                  onClick={() => setRuleScope('date')}
+                >
+                  This Date Only
+                </button>
+                <button
+                  type="button"
+                  className={`scope-toggle-btn ${ruleScope === 'recurring' ? 'active' : ''}`}
+                  onClick={() => setRuleScope('recurring')}
+                >
+                  Every Week
+                </button>
+              </div>
+            )}
           </div>
 
           <div className="picker-legend">
@@ -589,18 +865,38 @@ export default function TeacherAvailabilityForm() {
           <div className="picker-days">
             {DAYS.filter(d => sortedSlots.some(s => s.day === d)).map(day => {
               const daySlots = sortedSlots.filter(s => s.day === day)
-              const dayFullyOff = daySlots.every(s => unavailableSlotIds.has(s.slot_id))
+              const dateStr = weekDateMap[day]
+              const isPastDay = Boolean(dateStr && dateStr < todayKey)
+              const calStatus = dayCalendarStatus(dateStr)
+              const isDateMode = ruleScope === 'date' && Boolean(dateStr)
+              const dayFullyOff = isDateMode
+                ? daySlots.every(s => dateUnavailableKeys.has(`${dateStr}|${s.slot_id}`))
+                : daySlots.every(s => unavailableSlotIds.has(s.slot_id))
 
               return (
-                <div key={day} className="picker-day-block">
+                <div key={day} className={`picker-day-block ${isPastDay && isDateMode ? 'picker-day-past' : ''}`}>
                   <div className="picker-day-header">
-                    <div className="picker-day-title">{day}</div>
+                    <div className="picker-day-title" style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                      <span>{day}</span>
+                      {dateStr && (
+                        <span className="day-date-tag">{formatShortDate(dateStr)}</span>
+                      )}
+                      {calStatus?.type === 'holiday' && (
+                        <span className="day-cal-tag day-cal-holiday">Holiday: {calStatus.title}</span>
+                      )}
+                      {calStatus?.type === 'exam' && (
+                        <span className="day-cal-tag day-cal-exam">Exam: {calStatus.title}</span>
+                      )}
+                      {isPastDay && isDateMode && (
+                        <span className="day-past-tag">Past date</span>
+                      )}
+                    </div>
 
                     <button
                       type="button"
                       className={`day-toggle ${dayFullyOff ? 'day-toggle-active' : ''}`}
-                      onClick={() => toggleDayUnavailable(day)}
-                      disabled={busyDay === day}
+                      onClick={() => toggleDayUnavailable(day, dateStr)}
+                      disabled={busyDay === day || (isPastDay && isDateMode)}
                     >
                       <Icon name={dayFullyOff ? 'calendarCheck' : 'calendarOff'} size={13} />
                       {busyDay === day
@@ -614,31 +910,49 @@ export default function TeacherAvailabilityForm() {
                   <div className="picker-period-row">
                     {daySlots.map(s => {
                       const isAssigned = assignedSlotIds.has(s.slot_id)
-                      const isUnavailable = unavailableSlotIds.has(s.slot_id)
+                      const isRecurringUnavail = unavailableSlotIds.has(s.slot_id)
+                      const isDateUnavail = Boolean(dateStr && dateUnavailableKeys.has(`${dateStr}|${s.slot_id}`))
+                      const isUnavailable = isRecurringUnavail || isDateUnavail
                       const isConflict = isAssigned && isUnavailable
+                      const slotDisabled = isPastDay && isDateMode
 
                       return (
                         <button
                           key={s.slot_id}
                           type="button"
+                          disabled={slotDisabled}
                           title={
-                            isUnavailable ? 'Click to remove this rule' :
-                              isAssigned ? 'Assigned — click to mark unavailable' :
-                                'Click to mark unavailable'
+                            slotDisabled
+                              ? 'Past dates cannot be modified'
+                              : isDateUnavail
+                                ? `Unavailable on ${formatShortDate(dateStr)} — click to remove`
+                                : isRecurringUnavail
+                                  ? 'Weekly recurring rule — click to remove'
+                                  : isAssigned
+                                    ? 'Lecture assigned — click to mark unavailable'
+                                    : 'Click to mark unavailable'
                           }
                           className={[
                             'period-toggle',
                             isConflict ? 'period-conflict' : isUnavailable ? 'period-unavailable' : isAssigned ? 'period-assigned' : '',
+                            isDateUnavail && !isRecurringUnavail ? 'period-date-rule' : '',
                             pulsingSlot === s.slot_id ? 'period-pulse' : '',
                           ].join(' ').trim()}
-                          onClick={() =>
-                            isUnavailable ? removeRule(s.slot_id) : markUnavailable(s.slot_id)
-                          }
+                          onClick={() => {
+                            if (isDateUnavail) {
+                              removeRule(s.slot_id, dateStr, true)
+                            } else if (isRecurringUnavail) {
+                              removeRule(s.slot_id, dateStr, false)
+                            } else {
+                              markUnavailable(s.slot_id, dateStr)
+                            }
+                          }}
                         >
                           P{s.period_number}
-{isConflict && <Icon name="alertTriangle" size={9} stroke={2.2} />}
-{isUnavailable && !isConflict && <Icon name="x" size={9} stroke={2.2} />}
-{isAssigned && !isUnavailable && <Icon name="dot" size={7} />}
+                          {isDateUnavail && <span className="period-rule-dot" title="Date-specific rule" />}
+                          {isConflict && <Icon name="alertTriangle" size={9} stroke={2.2} />}
+                          {isUnavailable && !isConflict && <Icon name="x" size={9} stroke={2.2} />}
+                          {isAssigned && !isUnavailable && <Icon name="dot" size={7} />}
                         </button>
                       )
                     })}
@@ -709,12 +1023,19 @@ export default function TeacherAvailabilityForm() {
                 </thead>
 
                 <tbody>
-                  {assignedLectures.map(e => {
-                    const isUnavailable = unavailableSlotIds.has(e.slot_id)
+                  {assignedLectures.map((e, idx) => {
+                    const dStr = e.session_date || weekDateMap[e.slot?.day]
+                    const isUnavailable = unavailableSlotIds.has(e.slot_id) || Boolean(dStr && dateUnavailableKeys.has(`${dStr}|${e.slot_id}`))
+                    const clsName = classesMap[e.class_id] || ''
+                    const roomName = roomsMap[e.room_id] || ''
+                    const isMakeup = Boolean(e.is_makeup || e.original_session_id || e.outcome_note)
 
                     return (
-                      <tr key={`${e.slot_id}`}>
-                        <td className="day-cell">{e.slot.day}</td>
+                      <tr key={`${e.session_id || e.slot_id}-${idx}`}>
+                        <td className="day-cell">
+                          <div>{e.slot.day}</div>
+                          {dStr && <div style={{ fontSize: 11, color: '#64748b', fontWeight: 500 }}>{formatShortDate(dStr)}</div>}
+                        </td>
 
                         <td className="period-cell">
                           <span className="period-pill">P{e.slot.period_number}</span>
@@ -725,7 +1046,21 @@ export default function TeacherAvailabilityForm() {
                             <div className="subject-icon">
                               <Icon name="book" size={16} />
                             </div>
-                            {subjects[e.subject_id] || `Subject ${e.subject_id}`}
+                            <div>
+                              <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                                <span>{subjects[e.subject_id] || `Subject ${e.subject_id}`}</span>
+                                {isMakeup && (
+                                  <span style={{ fontSize: 10, fontWeight: 700, padding: '1px 6px', borderRadius: 999, background: '#fef3c7', color: '#92400e' }}>
+                                    ⚡ Makeup
+                                  </span>
+                                )}
+                              </div>
+                              {(clsName || roomName) && (
+                                <div style={{ fontSize: 11, color: '#64748b', marginTop: 2 }}>
+                                  {[clsName, roomName ? `Room ${roomName}` : ''].filter(Boolean).join(' · ')}
+                                </div>
+                              )}
+                            </div>
                           </div>
                         </td>
 
@@ -1741,6 +2076,161 @@ export default function TeacherAvailabilityForm() {
         [data-theme='dark'] .stat-number { color: #ffffff !important; }
         [data-theme='dark'] .directory-card, [data-theme='dark'] .form-card, [data-theme='dark'] .picker-card { background: #0d1322 !important; border-color: #1a2338 !important; color: #ffffff !important; }
         [data-theme='dark'] .teacher-switcher { background: #0d1322 !important; border-color: #1a2338 !important; }
+
+        .week-nav-bar {
+          display: flex;
+          align-items: center;
+          justify-content: space-between;
+          flex-wrap: wrap;
+          gap: 12px;
+          padding: 14px 18px;
+          margin-bottom: 18px;
+          background: #ffffff;
+          border: 1px solid #dfe7f4;
+          border-radius: 14px;
+          box-shadow: 0 2px 8px rgba(15, 23, 42, 0.04);
+        }
+        .week-nav-left {
+          display: flex;
+          align-items: center;
+          flex-wrap: wrap;
+          gap: 12px;
+        }
+        .week-nav-eyebrow {
+          font-size: 11px;
+          font-weight: 800;
+          letter-spacing: 0.06em;
+          color: #64748b;
+        }
+        .week-nav-controls {
+          display: flex;
+          align-items: center;
+          flex-wrap: wrap;
+          gap: 8px;
+        }
+        .week-nav-btn {
+          padding: 7px 12px;
+          border-radius: 9px;
+          border: 1px solid #cbd5e1;
+          background: #f8fafc;
+          color: #1e293b;
+          font-size: 12.5px;
+          font-weight: 650;
+          cursor: pointer;
+          transition: all 0.15s;
+        }
+        .week-nav-btn:hover:not(:disabled) {
+          background: #eff6ff;
+          border-color: #93c5fd;
+          color: #1d4ed8;
+        }
+        .week-nav-btn:disabled {
+          opacity: 0.45;
+          cursor: not-allowed;
+        }
+        .week-nav-select {
+          padding: 7px 12px;
+          border-radius: 9px;
+          border: 1px solid #cbd5e1;
+          background: #ffffff;
+          color: #0f172a;
+          font-size: 12.5px;
+          font-weight: 700;
+          cursor: pointer;
+          min-width: 230px;
+          outline: none;
+        }
+        .week-jump-btn {
+          padding: 7px 12px;
+          border-radius: 9px;
+          border: 1px solid #bfdbfe;
+          background: #eff6ff;
+          color: #2563eb;
+          font-size: 12px;
+          font-weight: 700;
+          cursor: pointer;
+        }
+        .week-sync-pill {
+          display: inline-flex;
+          align-items: center;
+          gap: 6px;
+          padding: 5px 11px;
+          border-radius: 999px;
+          background: #f0fdf4;
+          border: 1px solid #bbf7d0;
+          color: #166534;
+          font-size: 11.5px;
+          font-weight: 700;
+        }
+        .scope-toggle-group {
+          display: inline-flex;
+          padding: 3px;
+          background: #f1f5f9;
+          border: 1px solid #e2e8f0;
+          border-radius: 10px;
+          gap: 3px;
+        }
+        .scope-toggle-btn {
+          border: none;
+          background: transparent;
+          color: #475569;
+          font-size: 12px;
+          font-weight: 700;
+          padding: 6px 12px;
+          border-radius: 7px;
+          cursor: pointer;
+          transition: all 0.15s;
+        }
+        .scope-toggle-btn.active {
+          background: #ffffff;
+          color: #7c3aed;
+          box-shadow: 0 1px 4px rgba(15, 23, 42, 0.08);
+        }
+        .day-date-tag {
+          font-size: 11px;
+          font-weight: 700;
+          padding: 2px 8px;
+          border-radius: 999px;
+          background: #eff6ff;
+          color: #1d4ed8;
+          border: 1px solid #dbeafe;
+        }
+        .day-cal-tag {
+          font-size: 10.5px;
+          font-weight: 700;
+          padding: 2px 8px;
+          border-radius: 999px;
+        }
+        .day-cal-holiday {
+          background: #fef2f2;
+          color: #b91c1c;
+          border: 1px solid #fecaca;
+        }
+        .day-cal-exam {
+          background: #fffbeb;
+          color: #b45309;
+          border: 1px solid #fde68a;
+        }
+        .day-past-tag {
+          font-size: 10.5px;
+          font-weight: 600;
+          padding: 2px 7px;
+          border-radius: 999px;
+          background: #f1f5f9;
+          color: #64748b;
+        }
+        .picker-day-past {
+          opacity: 0.6;
+        }
+        .period-toggle.period-date-rule {
+          box-shadow: 0 0 0 2px rgba(124, 58, 237, 0.25);
+        }
+        .period-rule-dot {
+          width: 5px;
+          height: 5px;
+          border-radius: 50%;
+          background: #7c3aed;
+        }
 
       `}</style>
 

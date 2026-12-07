@@ -1,3 +1,4 @@
+from datetime import date
 from typing import Optional
 
 from pydantic import BaseModel
@@ -23,4 +24,20 @@ class TeacherAvailabilityRead(BaseModel):
     teacher_id: int
     slot_id: int
     is_available: bool
+
+
+class TeacherDateUnavailabilityCreate(BaseModel):
+    teacher_id: int
+    date: date
+    slot_id: int
+    is_available: bool = False
+    reason: Optional[str] = None
+
+
+class TeacherDateUnavailabilityRead(BaseModel):
+    teacher_id: int
+    date: date
+    slot_id: int
+    is_available: bool
+    reason: Optional[str] = None
 

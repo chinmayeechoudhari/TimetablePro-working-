@@ -3,6 +3,7 @@ from sqlalchemy import (
     Integer,
     String,
     Boolean,
+    Date,
     ForeignKey,
     Text,
     Index,
@@ -154,6 +155,16 @@ class TeacherAvailability(Base):
     is_available = Column(Boolean, default=True)
     teacher      = relationship('Teacher', back_populates='availabilities')
     timeslot     = relationship('TimeSlot', back_populates='availabilities')
+
+
+class TeacherDateUnavailability(Base):
+    """Date-specific teacher unavailability for a single future date and period slot."""
+    __tablename__ = 'teacher_date_unavailability'
+    teacher_id   = Column(Integer, ForeignKey('teacher.teacher_id'), primary_key=True)
+    date         = Column(Date, primary_key=True)
+    slot_id      = Column(Integer, ForeignKey('timeslot.slot_id'), primary_key=True)
+    is_available = Column(Boolean, default=False)
+    reason       = Column(String(200), nullable=True)
 
 
 class Timetable(Base):
