@@ -172,7 +172,7 @@ export default function GenerateTimetable() {
       }
 
       // Check if there are approved closure events (holidays)
-      const eventsRes = await axios.get(`${BASE}/calendar/events`, { params: { term_id: activeTerm.term_id } }).catch(() => ({ data: [] }))
+      const eventsRes = await axios.get(`${BASE}/calendar/terms/${activeTerm.term_id}/events`).catch(() => ({ data: [] }))
       const hasClosures = (eventsRes.data || []).some(e => e.is_closure && e.approval_status === 'approved')
 
       let draftRes

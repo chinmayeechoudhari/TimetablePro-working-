@@ -2,6 +2,7 @@ from datetime import date
 from typing import List, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.core.config import get_db
@@ -68,10 +69,23 @@ def create_teacher_date_unavailability(payload: TeacherDateUnavailabilityCreate,
     if item:
         item.is_available = data.get("is_available", False)
         item.reason = data.get("reason")
+        db.commit()
     else:
         item = TeacherDateUnavailability(**data)
         db.add(item)
-    db.commit()
+        try:
+            db.commit()
+        except IntegrityError:
+            db.rollback()
+            item = db.query(TeacherDateUnavailability).filter(
+                TeacherDateUnavailability.teacher_id == data["teacher_id"],
+                TeacherDateUnavailability.date == data["date"],
+                TeacherDateUnavailability.slot_id == data["slot_id"],
+            ).first()
+            if item:
+                item.is_available = data.get("is_available", False)
+                item.reason = data.get("reason")
+                db.commit()
     db.refresh(item)
     return TeacherDateUnavailabilityRead(
         teacher_id=item.teacher_id,
