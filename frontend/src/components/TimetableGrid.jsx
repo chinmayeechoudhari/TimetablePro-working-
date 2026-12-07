@@ -1,7 +1,10 @@
 import { useState, useEffect, useMemo, useRef } from 'react'
+import { createPortal } from 'react-dom'
 import { useNavigate } from 'react-router-dom'
 import axios from 'axios'
+import { Maximize2, Minimize2 } from 'lucide-react'
 import SubjectTypeBadge from './SubjectTypeBadge'
+import SemesterWeekPicker from './SemesterWeekPicker'
 import { useRole } from '../context/RoleContext'
 
 import { API_BASE } from '../lib/config'
@@ -177,6 +180,23 @@ export default function TimetableGrid() {
   const [selectedWeekIdx, setSelectedWeekIdx] = useState(0)
   const [publishing, setPublishing] = useState(false)
   const [publishNotice, setPublishNotice] = useState(null)
+  const [isFullScreen, setIsFullScreen] = useState(false)
+
+  useEffect(() => {
+    if (!isFullScreen) return
+    const prevOverflow = document.body.style.overflow
+    document.body.style.overflow = 'hidden'
+    function onKeyDown(e) {
+      if (e.key === 'Escape' && !e.defaultPrevented) {
+        setIsFullScreen(false)
+      }
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => {
+      document.body.style.overflow = prevOverflow
+      window.removeEventListener('keydown', onKeyDown)
+    }
+  }, [isFullScreen])
 
   // Hierarchical drill-down state for class view
   const [selDept, setSelDept] = useState(null)
@@ -201,75 +221,32 @@ export default function TimetableGrid() {
     }
   }, [semesterWeeks, today])
 
-  const initialFetchDone = useRef(false)
   useEffect(() => {
-    fetchAll().then(() => { initialFetchDone.current = true })
+    fetchAll()
   }, [])
 
-  useEffect(() => {
-    if (!initialFetchDone.current) return
-    let alive = true
-    if (!activeTerm?.term_id) {
-      setCalendarEvents([])
-      setSemesterVersion(null)
-      return () => { alive = false }
-    }
-    axios.get(`${BASE}/calendar/terms/${activeTerm.term_id}/events`)
-      .then(response => { if (alive) setCalendarEvents((response.data || []).filter(item => item.approval_status === 'approved')) })
-      .catch(() => { if (alive) setCalendarEvents([]) })
-
-    axios.get(`${BASE}/semester/terms/${activeTerm.term_id}/versions`)
-      .then(response => {
-        if (!alive) return
-        const versions = response.data || []
-        const publishedVer = versions.find(v => v.status === 'published')
-        if (!isAdmin) {
-          setVersionsList(publishedVer ? [publishedVer] : [])
-          if (publishedVer) {
-            setSemesterVersion(publishedVer)
-            setTimetable((publishedVer.sessions || []).map(session => ({
-              ...session,
-              session_date: session.date || session.session_date,
-            })))
-          } else {
-            setSemesterVersion(null)
-            setTimetable([])
-          }
-          return
-        }
-        setVersionsList(versions)
-        // Prefer version with makeups, or published version, or latest version
-        const withMakeups = versions.find(v => (v.sessions || []).some(s => s.outcome_note || s.original_session_id || s.is_makeup))
-        const chosen = withMakeups || publishedVer || versions[0] || null
-        if (chosen) {
-          setSemesterVersion(chosen)
-          setTimetable((chosen.sessions || []).map(session => ({
-            ...session,
-            session_date: session.date || session.session_date,
-          })))
-        } else {
-          setSemesterVersion(null)
-          setTimetable(legacyTimetable)
-        }
-      })
-      .catch(err => {
-        console.error('Unable to load semester timetable version:', err)
-        if (alive) {
-          setSemesterVersion(null)
-          setTimetable(legacyTimetable)
-        }
-      })
-    return () => { alive = false }
-  }, [activeTerm?.term_id, legacyTimetable])
-
-  function handleSelectVersion(versionId) {
+  async function handleSelectVersion(versionId) {
     const targetVer = versionsList.find(v => v.version_id === versionId)
-    if (targetVer) {
+    if (!targetVer) return
+    if (Array.isArray(targetVer.sessions)) {
       setSemesterVersion(targetVer)
-      setTimetable((targetVer.sessions || []).map(session => ({
+      setTimetable(targetVer.sessions.map(session => ({
         ...session,
         session_date: session.date || session.session_date,
       })))
+      return
+    }
+    try {
+      const res = await axios.get(`${BASE}/semester/versions/${versionId}`)
+      const hydrated = res.data
+      setVersionsList(prev => prev.map(v => (v.version_id === versionId ? { ...v, ...hydrated } : v)))
+      setSemesterVersion(hydrated)
+      setTimetable((hydrated.sessions || []).map(session => ({
+        ...session,
+        session_date: session.date || session.session_date,
+      })))
+    } catch (err) {
+      console.error('Unable to load selected version:', err)
     }
   }
 
@@ -299,9 +276,12 @@ export default function TimetableGrid() {
     try {
       await axios.delete(`${BASE}/semester/versions/${semesterVersion.version_id}`)
       // Reload versions to switch back to the published version
-      const versionsRes = await axios.get(`${BASE}/semester/terms/${activeTerm.term_id}/versions`)
+      const versionsRes = await axios.get(`${BASE}/semester/terms/${activeTerm.term_id}/versions`, {
+        params: { include_sessions: false, include_active_sessions: true },
+      })
       const versions = versionsRes.data || []
-      const chosen = versions[0] || null
+      setVersionsList(versions)
+      const chosen = versions.find(v => Array.isArray(v.sessions)) || versions[0] || null
       if (chosen) {
         setSemesterVersion(chosen)
         setTimetable((chosen.sessions || []).map(session => ({
@@ -324,8 +304,7 @@ export default function TimetableGrid() {
 
   async function fetchAll() {
     try {
-      const [ttRes, tRes, sRes, rRes, cRes, slRes, structRes, termsRes] = await Promise.all([
-        axios.get(`${BASE}/timetable`),
+      const [tRes, sRes, rRes, cRes, slRes, structRes, termsRes] = await Promise.all([
         axios.get(`${BASE}/teachers`),
         axios.get(`${BASE}/subjects`),
         axios.get(`${BASE}/rooms`),
@@ -358,14 +337,21 @@ export default function TimetableGrid() {
       setActiveTerm(currentActiveTerm)
 
       let activeVersion = null
-      let activeSessions = ttRes.data
+      let activeSessions = []
+      let legacyFallback = []
       let approvedEvents = []
 
       if (currentActiveTerm?.term_id) {
         try {
           const [eventsRes, versRes] = await Promise.all([
             axios.get(`${BASE}/calendar/terms/${currentActiveTerm.term_id}/events`).catch(() => ({ data: [] })),
-            axios.get(`${BASE}/semester/terms/${currentActiveTerm.term_id}/versions`).catch(() => ({ data: [] })),
+            axios.get(`${BASE}/semester/terms/${currentActiveTerm.term_id}/versions`, {
+              params: {
+                include_sessions: false,
+                include_active_sessions: true,
+                published_only: !isAdmin,
+              },
+            }).catch(() => ({ data: [] })),
           ])
           approvedEvents = (eventsRes.data || []).filter(item => item.approval_status === 'approved')
           const versList = versRes.data || []
@@ -378,27 +364,35 @@ export default function TimetableGrid() {
                 ...session,
                 session_date: session.date || session.session_date,
               }))
-            } else {
-              activeVersion = null
-              activeSessions = []
             }
           } else {
             setVersionsList(versList)
             if (versList.length > 0) {
-              const withMakeups = versList.find(v => (v.sessions || []).some(s => s.outcome_note || s.original_session_id || s.is_makeup))
-              activeVersion = withMakeups || publishedVer || versList[0]
+              activeVersion =
+                versList.find(v => Array.isArray(v.sessions)) ||
+                versList.find(v => (v.makeup_count || 0) > 0) ||
+                publishedVer ||
+                versList[0]
               activeSessions = (activeVersion.sessions || []).map(session => ({
                 ...session,
                 session_date: session.date || session.session_date,
               }))
+            } else {
+              const ttRes = await axios.get(`${BASE}/timetable`).catch(() => ({ data: [] }))
+              legacyFallback = ttRes.data || []
+              activeSessions = legacyFallback
             }
           }
         } catch (e) {
           console.error("Error loading semester versions in fetchAll:", e)
         }
+      } else if (isAdmin) {
+        const ttRes = await axios.get(`${BASE}/timetable`).catch(() => ({ data: [] }))
+        legacyFallback = ttRes.data || []
+        activeSessions = legacyFallback
       }
 
-      setLegacyTimetable(isAdmin ? ttRes.data : [])
+      setLegacyTimetable(legacyFallback)
       setTimetable(activeSessions)
       setSemesterVersion(activeVersion)
       setCalendarEvents(approvedEvents)
@@ -511,6 +505,45 @@ export default function TimetableGrid() {
     const todayMondayKey = `${todayMonday.getFullYear()}-${String(todayMonday.getMonth() + 1).padStart(2, '0')}-${String(todayMonday.getDate()).padStart(2, '0')}`
     return semesterWeeks.findIndex(w => w.mondayKey === todayMondayKey)
   }, [semesterWeeks, today])
+
+  const weekStats = useMemo(() => {
+    return semesterWeeks.map(w => {
+      const weekDates = [0, 1, 2, 3, 4, 5].map(d => {
+        const dt = new Date(w.monday)
+        dt.setDate(dt.getDate() + d)
+        return `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, '0')}-${String(dt.getDate()).padStart(2, '0')}`
+      })
+      const dateSet = new Set(weekDates)
+      const makeupsCount = timetable.filter(
+        t => dateSet.has(t.session_date) && (Boolean(t.outcome_note) || Boolean(t.original_session_id) || Boolean(t.is_makeup))
+      ).length
+      const hasHoliday = weekDates.some(dk =>
+        calendarEvents.some(ev => ev.is_closure && ev.start_date <= dk && ev.end_date >= dk)
+      )
+      return { makeupsCount, hasHoliday }
+    })
+  }, [semesterWeeks, timetable, calendarEvents])
+
+  const dateIndicators = useMemo(() => {
+    const map = {}
+    for (const ev of calendarEvents) {
+      if (!ev.start_date || (!ev.is_closure && !ev.suppresses_lectures)) continue
+      const kind = ev.is_closure ? 'holiday' : 'exam'
+      const cur = new Date(ev.start_date + 'T12:00:00')
+      const end = new Date((ev.end_date || ev.start_date) + 'T12:00:00')
+      while (cur <= end) {
+        const k = `${cur.getFullYear()}-${String(cur.getMonth() + 1).padStart(2, '0')}-${String(cur.getDate()).padStart(2, '0')}`
+        if (!map[k] || kind === 'holiday') map[k] = kind
+        cur.setDate(cur.getDate() + 1)
+      }
+    }
+    for (const t of timetable) {
+      if (t.session_date && (Boolean(t.outcome_note) || Boolean(t.original_session_id) || Boolean(t.is_makeup))) {
+        if (!map[t.session_date]) map[t.session_date] = 'makeup'
+      }
+    }
+    return map
+  }, [calendarEvents, timetable])
 
   const dateForWeekday = (weekday) => {
     const date = new Date(mondayThisWeek)
@@ -848,23 +881,28 @@ export default function TimetableGrid() {
         </div>
 
         <div className="hero-actions no-print">
-          {activeTerm && <div style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 12, color: '#475569', padding: '9px 10px', border: '1px solid #e2e8f0', borderRadius: 8, background: '#f8fafc' }}>
-            Active semester: <strong>{activeTerm.academic_year} · {activeTerm.term_name}</strong>
-          </div>}
-          <button type="button" className="secondary-action" onClick={handleExport}>
-            <Icon name="download" size={16} />
-            Export current view
-          </button>
-          {isAdmin && (
-            <button type="button" className="primary-button" onClick={handleExportAll}>
-              <Icon name="printer" size={16} />
-              Export all views
-            </button>
+          {activeTerm && (
+            <div className="hero-semester-pill">
+              <span className="hero-sem-dot" aria-hidden="true" />
+              <span>Active Semester: <strong>{activeTerm.academic_year} · {activeTerm.term_name}</strong></span>
+            </div>
           )}
-          <button type="button" className="secondary-action" onClick={() => navigate('/calendar')}>
-            <Icon name="calendar" size={16} />
-            Open academic calendar
-          </button>
+          <div className="hero-btn-row">
+            <button type="button" className="secondary-action" onClick={handleExport}>
+              <Icon name="download" size={15} />
+              Export view
+            </button>
+            {isAdmin && (
+              <button type="button" className="primary-button" onClick={handleExportAll}>
+                <Icon name="printer" size={15} />
+                Export all
+              </button>
+            )}
+            <button type="button" className="secondary-action" onClick={() => navigate('/calendar')}>
+              <Icon name="calendar" size={15} />
+              Academic calendar
+            </button>
+          </div>
         </div>
 
       </section>
@@ -910,133 +948,72 @@ export default function TimetableGrid() {
             flexWrap: 'wrap',
             gap: 12,
             padding: '12px 18px',
-            marginBottom: 20,
-            background: 'var(--card-bg, #ffffff)',
-            border: '1px solid var(--border, #e2e8f0)',
-            borderRadius: 12,
-            boxShadow: '0 1px 3px rgba(0,0,0,0.04)',
+            marginBottom: 18,
+            background: 'var(--bg-card, #ffffff)',
+            border: '1px solid var(--border-color, #dfe6f1)',
+            borderRadius: 16,
+            boxShadow: '0 6px 20px rgba(28, 48, 90, 0.045)',
           }}
         >
-          <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
-            <span style={{ fontSize: 12, fontWeight: 750, color: 'var(--text-muted, #64748b)', textTransform: 'uppercase', letterSpacing: '0.05em' }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 12, flexWrap: 'wrap' }}>
+            <span style={{ fontSize: 10.5, fontWeight: 800, color: 'var(--text-muted, #64748b)', textTransform: 'uppercase', letterSpacing: '0.09em' }}>
               Semester Week
             </span>
 
-            <button
-              type="button"
-              className="secondary-action"
-              disabled={selectedWeekIdx <= 0}
-              onClick={() => setSelectedWeekIdx(i => Math.max(0, i - 1))}
-              style={{ padding: '6px 11px', fontSize: 12.5, display: 'flex', alignItems: 'center', gap: 5, opacity: selectedWeekIdx <= 0 ? 0.45 : 1, cursor: selectedWeekIdx <= 0 ? 'not-allowed' : 'pointer' }}
-            >
-              <Icon name="chevronLeft" size={14} />
-              Prev
-            </button>
-
-            <select
-              aria-label="Select semester week"
-              value={selectedWeekIdx}
-              onChange={e => setSelectedWeekIdx(Number(e.target.value))}
-              style={{
-                padding: '7px 14px',
-                borderRadius: 8,
-                border: '1px solid var(--border, #cbd5e1)',
-                background: 'var(--surface, #ffffff)',
-                color: 'var(--text-main, #0f172a)',
-                fontSize: 13,
-                fontWeight: 650,
-                cursor: 'pointer',
-                minWidth: 240,
-              }}
-            >
-              {semesterWeeks.map((w, idx) => {
-                const weekDates = [0, 1, 2, 3, 4, 5].map(d => {
-                  const dt = new Date(w.monday)
-                  dt.setDate(dt.getDate() + d)
-                  return `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, '0')}-${String(dt.getDate()).padStart(2, '0')}`
-                })
-                const weekMakeups = timetable.filter(t => weekDates.includes(t.session_date) && (Boolean(t.outcome_note) || Boolean(t.original_session_id) || Boolean(t.is_makeup))).length
-                return (
-                  <option key={w.mondayKey} value={idx}>
-                    {w.label} {todayWeekIdx === idx ? ' • (Current Week)' : ''} {weekMakeups > 0 ? ` • ⚡ ${weekMakeups} Makeups` : ''}
-                  </option>
-                )
-              })}
-            </select>
-
-            <button
-              type="button"
-              className="secondary-action"
-              disabled={selectedWeekIdx >= semesterWeeks.length - 1}
-              onClick={() => setSelectedWeekIdx(i => Math.min(semesterWeeks.length - 1, i + 1))}
-              style={{ padding: '6px 11px', fontSize: 12.5, display: 'flex', alignItems: 'center', gap: 5, opacity: selectedWeekIdx >= semesterWeeks.length - 1 ? 0.45 : 1, cursor: selectedWeekIdx >= semesterWeeks.length - 1 ? 'not-allowed' : 'pointer' }}
-            >
-              Next
-              <Icon name="chevronRight" size={14} />
-            </button>
+            <SemesterWeekPicker
+              weeks={semesterWeeks}
+              selectedWeekIdx={selectedWeekIdx}
+              todayWeekIdx={todayWeekIdx}
+              weekStats={weekStats}
+              dateIndicators={dateIndicators}
+              onSelectWeek={setSelectedWeekIdx}
+            />
 
             {todayWeekIdx >= 0 && selectedWeekIdx !== todayWeekIdx && (
               <button
                 type="button"
-                className="secondary-action"
+                className="tt-current-week-btn"
                 onClick={() => setSelectedWeekIdx(todayWeekIdx)}
-                style={{ padding: '6px 12px', fontSize: 12, color: '#2563eb', borderColor: '#bfdbfe', background: '#eff6ff' }}
               >
-                Jump to Current Week
+                Current Week
               </button>
             )}
           </div>
 
-          <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
+          <div className="tt-week-nav-right">
             {activeDays.some(day => dayCalendarState(dateForWeekday(day)).closures.length > 0) && (
-              <span style={{ fontSize: 11.5, fontWeight: 700, padding: '3px 9px', borderRadius: 6, background: '#fee2e2', color: '#991b1b', display: 'flex', alignItems: 'center', gap: 5 }}>
-                <span>●</span> Holiday / Closure in this week
+              <span className="tt-week-status-pill is-holiday">
+                <span aria-hidden="true">●</span> Holiday Week
               </span>
             )}
             {activeDays.some(day => dayCalendarState(dateForWeekday(day)).suppressed.length > 0) && (
-              <span style={{ fontSize: 11.5, fontWeight: 700, padding: '3px 9px', borderRadius: 6, background: '#fef3c7', color: '#92400e', border: '1px solid #fde68a', display: 'flex', alignItems: 'center', gap: 5 }}>
-                <span>●</span> Assessment / Exam in this week (No lectures)
+              <span className="tt-week-status-pill is-exam" title="Assessment / Exam in this week — regular lectures suspended">
+                <span aria-hidden="true">●</span> Exam Week · No lectures
               </span>
             )}
 
             {semesterVersion && (
-              <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-                <span
-                  style={{
-                    fontSize: 11.5,
-                    fontWeight: 750,
-                    padding: '3px 9px',
-                    borderRadius: 6,
-                    background: semesterVersion.status === 'published' ? '#dcfce7' : '#fef3c7',
-                    color: semesterVersion.status === 'published' ? '#166534' : '#92400e',
-                    border: semesterVersion.status === 'published' ? '1px solid #bbf7d0' : '1px solid #fde68a',
-                  }}
-                >
-                  Active: v{semesterVersion.version_number} · {semesterVersion.status.toUpperCase()}
-                </span>
+              <div className="tt-week-version-group">
+                {(!isAdmin || versionsList.length <= 1) && (
+                  <span className={`tt-week-status-pill ${semesterVersion.status === 'published' ? 'is-pub' : 'is-draft'}`}>
+                    v{semesterVersion.version_number} · {semesterVersion.status.toUpperCase()}
+                  </span>
+                )}
 
                 {isAdmin && versionsList.length > 1 && (
                   <select
                     aria-label="Switch Timetable Version"
+                    className="tt-nav-select"
                     value={semesterVersion.version_id}
                     onChange={e => handleSelectVersion(Number(e.target.value))}
-                    style={{
-                      padding: '4px 10px',
-                      borderRadius: 6,
-                      border: '1px solid #cbd5e1',
-                      background: '#ffffff',
-                      fontSize: 11.5,
-                      fontWeight: 700,
-                      color: '#1e293b',
-                      cursor: 'pointer',
-                    }}
                     title="Switch between timetable versions"
                   >
                     {versionsList.map(v => {
-                      const mkCount = (v.sessions || []).filter(s => Boolean(s.outcome_note) || Boolean(s.original_session_id) || Boolean(s.is_makeup)).length
+                      const sessCount = v.session_count ?? v.sessions?.length ?? 0
+                      const mkCount = v.makeup_count ?? (v.sessions || []).filter(s => Boolean(s.outcome_note) || Boolean(s.original_session_id) || Boolean(s.is_makeup)).length
                       return (
                         <option key={v.version_id} value={v.version_id}>
-                          v{v.version_number} · {v.status.toUpperCase()} ({v.sessions?.length || 0} sessions{mkCount > 0 ? ` • ⚡ ${mkCount} Makeups` : ''})
+                          v{v.version_number} · {v.status.toUpperCase()} ({sessCount} sessions{mkCount > 0 ? ` • ⚡ ${mkCount}` : ''})
                         </option>
                       )
                     })}
@@ -1047,40 +1024,18 @@ export default function TimetableGrid() {
                   <>
                     <button
                       type="button"
-                      className="primary-button"
+                      className="tt-btn-publish"
                       disabled={publishing}
                       onClick={handlePublishVersion}
-                      style={{
-                        padding: '4px 12px',
-                        fontSize: 11.5,
-                        fontWeight: 750,
-                        minHeight: 28,
-                        borderRadius: 6,
-                        background: 'linear-gradient(135deg, #16a34a, #15803d)',
-                        borderColor: '#15803d',
-                        boxShadow: '0 2px 6px rgba(22, 163, 74, 0.25)',
-                        cursor: publishing ? 'not-allowed' : 'pointer',
-                      }}
                     >
                       {publishing ? 'Publishing…' : `Accept & Publish v${semesterVersion.version_number}`}
                     </button>
 
                     <button
                       type="button"
-                      className="secondary-action"
+                      className="tt-btn-discard"
                       disabled={publishing}
                       onClick={handleDiscardDraft}
-                      style={{
-                        padding: '4px 11px',
-                        fontSize: 11.5,
-                        fontWeight: 650,
-                        minHeight: 28,
-                        borderRadius: 6,
-                        color: '#b91c1c',
-                        borderColor: '#fca5a5',
-                        background: '#fef2f2',
-                        cursor: publishing ? 'not-allowed' : 'pointer',
-                      }}
                       title="Discard this draft and revert to the published timetable"
                     >
                       Discard Draft
@@ -1127,25 +1082,39 @@ export default function TimetableGrid() {
             </div>
           </div>
 
-          {isAdmin && (
-            <div className="view-tabs no-print">
-              {[
-                { key: 'class', label: 'Class-wise', icon: 'grid' },
-                { key: 'teacher', label: 'Teacher-wise', icon: 'user' },
-                { key: 'room', label: 'Room-wise', icon: 'door' },
-              ].map(v => (
-                <button
-                  key={v.key}
-                  type="button"
-                  className={`view-tab ${view === v.key ? 'active' : ''}`}
-                  onClick={() => switchView(v.key)}
-                >
-                  <Icon name={v.icon} size={14} />
-                  {v.label}
-                </button>
-              ))}
-            </div>
-          )}
+          <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
+            {isAdmin && (
+              <div className="view-tabs no-print">
+                {[
+                  { key: 'class', label: 'Class-wise', icon: 'grid' },
+                  { key: 'teacher', label: 'Teacher-wise', icon: 'user' },
+                  { key: 'room', label: 'Room-wise', icon: 'door' },
+                ].map(v => (
+                  <button
+                    key={v.key}
+                    type="button"
+                    className={`view-tab ${view === v.key ? 'active' : ''}`}
+                    onClick={() => switchView(v.key)}
+                  >
+                    <Icon name={v.icon} size={14} />
+                    {v.label}
+                  </button>
+                ))}
+              </div>
+            )}
+
+            {selected && (
+              <button
+                type="button"
+                className="tt-fullscreen-btn no-print"
+                onClick={() => setIsFullScreen(true)}
+                title="Expand timetable to full screen"
+              >
+                <Maximize2 size={14} strokeWidth={2.2} aria-hidden="true" />
+                <span>Full screen</span>
+              </button>
+            )}
+          </div>
         </div>
 
         {/* ── Class hierarchical drill-down (Admin only) ── */}
@@ -1279,6 +1248,159 @@ export default function TimetableGrid() {
       </section>
 
 
+      {/* =========================================================
+          FULL SCREEN TIMETABLE VIEW (Portaled to body)
+      ========================================================= */}
+      {isFullScreen && selected && createPortal(
+        <div
+          className="tt-fs-overlay"
+          role="dialog"
+          aria-modal="true"
+          aria-label={`Full screen timetable for ${getSelectedLabel()}`}
+        >
+          <header className="tt-fs-topbar">
+            <div className="tt-fs-left">
+              <div className="tt-fs-icon">
+                <Icon name={view === 'class' ? 'grid' : view === 'teacher' ? 'user' : 'door'} size={18} />
+              </div>
+              <div style={{ minWidth: 0 }}>
+                <div className="tt-fs-title-row">
+                  <h2 className="tt-fs-title">{getSelectedLabel()}</h2>
+                  {activeTerm && (
+                    <span className="tt-fs-term-pill">
+                      {activeTerm.academic_year} · {activeTerm.term_name}
+                    </span>
+                  )}
+                  {semesterVersion && (
+                    <span className={`tt-fs-status-pill ${semesterVersion.status === 'published' ? 'is-pub' : 'is-draft'}`}>
+                      v{semesterVersion.version_number} · {semesterVersion.status.toUpperCase()}
+                    </span>
+                  )}
+                </div>
+                <p className="tt-fs-sub">
+                  {view === 'class' ? 'Class-wise timetable' : view === 'teacher' ? 'Teacher-wise timetable' : 'Room-wise timetable'}
+                </p>
+              </div>
+            </div>
+
+            <div className="tt-fs-center">
+              {semesterWeeks.length > 0 && (
+                <SemesterWeekPicker
+                  weeks={semesterWeeks}
+                  selectedWeekIdx={selectedWeekIdx}
+                  todayWeekIdx={todayWeekIdx}
+                  weekStats={weekStats}
+                  dateIndicators={dateIndicators}
+                  onSelectWeek={setSelectedWeekIdx}
+                />
+              )}
+              {todayWeekIdx >= 0 && selectedWeekIdx !== todayWeekIdx && (
+                <button
+                  type="button"
+                  className="tt-current-week-btn"
+                  onClick={() => setSelectedWeekIdx(todayWeekIdx)}
+                >
+                  Current Week
+                </button>
+              )}
+            </div>
+
+            <div className="tt-fs-right">
+              {isAdmin && (
+                <>
+                  <div className="view-tabs">
+                    {[
+                      { key: 'class', label: 'Class', icon: 'grid' },
+                      { key: 'teacher', label: 'Teacher', icon: 'user' },
+                      { key: 'room', label: 'Room', icon: 'door' },
+                    ].map(v => (
+                      <button
+                        key={v.key}
+                        type="button"
+                        className={`view-tab ${view === v.key ? 'active' : ''}`}
+                        onClick={() => switchView(v.key)}
+                      >
+                        <Icon name={v.icon} size={13} />
+                        {v.label}
+                      </button>
+                    ))}
+                  </div>
+
+                  <select
+                    aria-label="Switch selected timetable"
+                    className="tt-fs-select"
+                    value={selected || ''}
+                    onChange={e => {
+                      const val = Number(e.target.value)
+                      if (view === 'class') {
+                        const cls = allClasses.find(c => c.class_id === val)
+                        if (cls) {
+                          const p = parseClassName(cls.class_name)
+                          setSelDept(p.dept)
+                          setSelYear(p.year)
+                        }
+                      }
+                      setSelected(val)
+                    }}
+                  >
+                    {(view === 'class'
+                      ? allClasses.map(c => ({ id: c.class_id, label: c.class_name }))
+                      : filterOptions()
+                    ).map(opt => (
+                      <option key={opt.id} value={opt.id}>{opt.label}</option>
+                    ))}
+                  </select>
+                  <span className="tt-fs-sep" aria-hidden="true" />
+                </>
+              )}
+
+              <button
+                type="button"
+                className="tt-fs-exit-btn"
+                onClick={() => setIsFullScreen(false)}
+                title="Exit full screen (Esc)"
+              >
+                <Minimize2 size={14} strokeWidth={2.2} aria-hidden="true" />
+                <span>Exit</span>
+                <kbd className="tt-fs-kbd">Esc</kbd>
+              </button>
+            </div>
+          </header>
+
+          <div className="tt-fs-body">
+            <div className="tt-fs-card">
+              <div className="tt-table-scroll" style={{ borderRadius: 14 }}>
+                {renderGrid(filterKey, selected, view !== 'teacher', view !== 'class', view !== 'room')}
+              </div>
+
+              {visibleSubjects.length > 0 && (
+                <div className="tt-legend tt-fs-legend">
+                  <span className="tt-legend-label">Subjects</span>
+                  {visibleSubjects.map((s, i) => {
+                    const color = subjectColors[s.subject_id] || COLORS[0]
+                    return (
+                      <div
+                        key={s.subject_id}
+                        className="tt-legend-chip"
+                        style={{
+                          background: color.bg,
+                          borderColor: color.border,
+                          animationDelay: `${i * 20}ms`,
+                        }}
+                      >
+                        <span className="tt-legend-dot" style={{ background: color.border }} />
+                        <span className="tt-legend-name">{s.subject_name}</span>
+                      </div>
+                    )
+                  })}
+                </div>
+              )}
+            </div>
+          </div>
+        </div>,
+        document.body
+      )}
+
       {/* Hidden print-all block — unchanged structure */}
       <div id="print-all-area" style={{ display: 'none' }}>
         {allClasses.map(c => (
@@ -1330,13 +1452,12 @@ export default function TimetableGrid() {
           display: flex;
           align-items: center;
           justify-content: space-between;
-          gap: 24px;
+          gap: 20px;
           flex-wrap: wrap;
-          min-height: 150px;
-          padding: 26px 30px;
-          margin-bottom: 18px;
+          padding: 22px 26px;
+          margin-bottom: 16px;
           border: 1px solid #dfe7f4;
-          border-radius: 24px;
+          border-radius: 22px;
           background: linear-gradient(135deg, #ffffff 0%, #f8faff 58%, #f2f5ff 100%);
           box-shadow: 0 12px 36px rgba(28, 52, 96, 0.06);
         }
@@ -1346,7 +1467,9 @@ export default function TimetableGrid() {
           z-index: 2;
           display: flex;
           align-items: center;
-          gap: 20px;
+          gap: 18px;
+          flex: 1 1 420px;
+          min-width: 0;
         }
 
         .hero-icon {
@@ -1423,53 +1546,286 @@ export default function TimetableGrid() {
           position: relative;
           z-index: 2;
           display: flex;
-          gap: 9px;
-          flex-wrap: wrap;
+          flex-direction: column;
+          align-items: flex-end;
+          gap: 10px;
+          flex-shrink: 0;
         }
 
-        .primary-button {
+        .hero-btn-row {
+          display: flex;
+          align-items: center;
+          gap: 8px;
+          flex-wrap: wrap;
+          justify-content: flex-end;
+        }
+
+        .hero-semester-pill {
+          display: inline-flex;
+          align-items: center;
+          gap: 7px;
+          height: 30px;
+          padding: 0 12px;
+          border-radius: 999px;
+          border: 1px solid #dfe6f1;
+          background: #ffffff;
+          color: #475569;
+          font-size: 11.5px;
+          font-weight: 600;
+          white-space: nowrap;
+          box-shadow: 0 2px 6px rgba(20, 35, 70, 0.03);
+        }
+
+        .hero-semester-pill strong {
+          color: #0f172a;
+          font-weight: 750;
+        }
+
+        .hero-sem-dot {
+          width: 7px;
+          height: 7px;
+          border-radius: 50%;
+          background: #10b981;
+          box-shadow: 0 0 0 3px rgba(16, 185, 129, 0.16);
+          flex-shrink: 0;
+        }
+
+        .timetable-page .primary-button {
+          margin-top: 0;
+          width: auto;
           display: inline-flex;
           align-items: center;
           justify-content: center;
-          gap: 8px;
-          min-height: 42px;
-          padding: 0 16px;
+          gap: 7px;
+          height: 38px;
+          padding: 0 15px;
           border: 1px solid #245de8;
           border-radius: 10px;
           background: linear-gradient(135deg, #326bf0, #2458db);
           color: white;
           font-size: 12.5px;
-          font-weight: 750;
+          font-weight: 700;
+          white-space: nowrap;
           cursor: pointer;
-          box-shadow: 0 9px 20px rgba(37, 99, 235, 0.18);
-          transition: transform 0.16s ease, box-shadow 0.16s ease, filter 0.16s ease;
+          box-shadow: 0 6px 16px rgba(37, 99, 235, 0.2);
+          transition: transform 120ms cubic-bezier(0.23, 1, 0.32, 1), box-shadow 150ms cubic-bezier(0.23, 1, 0.32, 1), filter 150ms ease-out;
         }
 
-        .primary-button:hover {
-          transform: translateY(-1px);
-          filter: brightness(1.03);
+        @media (hover: hover) and (pointer: fine) {
+          .timetable-page .primary-button:hover:not(:disabled) {
+            filter: brightness(1.06);
+            box-shadow: 0 8px 20px rgba(37, 99, 235, 0.26);
+          }
         }
 
-        .secondary-action {
+        .timetable-page .primary-button:active:not(:disabled) {
+          transform: scale(0.97);
+        }
+
+        .timetable-page .secondary-action {
+          margin-top: 0;
+          width: auto;
           display: inline-flex;
           align-items: center;
           justify-content: center;
-          gap: 8px;
-          min-height: 42px;
-          padding: 0 16px;
-          border: 1px solid #c9d9ff;
+          gap: 7px;
+          height: 38px;
+          padding: 0 14px;
+          border: 1px solid #dbe4f3;
           border-radius: 10px;
-          background: #f4f7ff;
-          color: #245dd6;
+          background: #f8faff;
+          color: #1d4ed8;
           font-size: 12.5px;
-          font-weight: 750;
+          font-weight: 700;
+          white-space: nowrap;
           cursor: pointer;
-          transition: background 0.15s ease, transform 0.15s ease;
+          transition: background-color 150ms ease-out, border-color 150ms ease-out, transform 120ms cubic-bezier(0.23, 1, 0.32, 1);
         }
 
-        .secondary-action:hover {
-          background: #eaf1ff;
-          transform: translateY(-1px);
+        @media (hover: hover) and (pointer: fine) {
+          .timetable-page .secondary-action:hover:not(:disabled) {
+            background: #eff6ff;
+            border-color: #93c5fd;
+          }
+        }
+
+        .timetable-page .secondary-action:active:not(:disabled) {
+          transform: scale(0.97);
+        }
+
+        .tt-week-nav-right,
+        .tt-week-version-group {
+          display: flex;
+          align-items: center;
+          gap: 8px;
+          flex-wrap: wrap;
+        }
+
+        .tt-week-status-pill {
+          display: inline-flex;
+          align-items: center;
+          gap: 5px;
+          height: 36px;
+          padding: 0 12px;
+          border-radius: 999px;
+          font-size: 11.5px;
+          font-weight: 750;
+          white-space: nowrap;
+        }
+
+        .tt-week-status-pill.is-holiday {
+          background: #fee2e2;
+          color: #991b1b;
+          border: 1px solid #fecaca;
+        }
+
+        .tt-week-status-pill.is-exam {
+          background: #fef3c7;
+          color: #92400e;
+          border: 1px solid #fde68a;
+        }
+
+        .tt-week-status-pill.is-pub {
+          background: #dcfce7;
+          color: #166534;
+          border: 1px solid #bbf7d0;
+        }
+
+        .tt-week-status-pill.is-draft {
+          background: #fef3c7;
+          color: #92400e;
+          border: 1px solid #fde68a;
+        }
+
+        .tt-nav-select {
+          height: 36px;
+          max-width: 360px;
+          padding: 0 12px;
+          border-radius: 10px;
+          border: 1px solid var(--border-color, #dfe6f1);
+          background: var(--bg-card, #ffffff);
+          font-family: inherit;
+          font-size: 12px;
+          font-weight: 700;
+          color: var(--text-main, #1e293b);
+          cursor: pointer;
+          transition: border-color 140ms ease-out;
+        }
+
+        @media (hover: hover) and (pointer: fine) {
+          .tt-nav-select:hover {
+            border-color: #93c5fd;
+          }
+        }
+
+        .primary-button:focus-visible,
+        .secondary-action:focus-visible,
+        .tt-current-week-btn:focus-visible,
+        .tt-nav-select:focus-visible,
+        .tt-btn-publish:focus-visible,
+        .tt-btn-discard:focus-visible,
+        .view-tab:focus-visible,
+        .filter-chip:focus-visible,
+        .drill-chip:focus-visible {
+          outline: 2px solid #2563eb;
+          outline-offset: 2px;
+        }
+
+        .tt-current-week-btn {
+          display: inline-flex;
+          align-items: center;
+          justify-content: center;
+          height: 36px;
+          padding: 0 13px;
+          border-radius: 10px;
+          border: 1px solid #bfdbfe;
+          background: #eff6ff;
+          color: #1d4ed8;
+          font-family: inherit;
+          font-size: 12px;
+          font-weight: 750;
+          white-space: nowrap;
+          cursor: pointer;
+          transition: background-color 140ms ease-out, border-color 140ms ease-out, transform 120ms cubic-bezier(0.23, 1, 0.32, 1);
+        }
+
+        @media (hover: hover) and (pointer: fine) {
+          .tt-current-week-btn:hover {
+            background: #dbeafe;
+            border-color: #93c5fd;
+          }
+        }
+
+        .tt-current-week-btn:active {
+          transform: scale(0.97);
+        }
+
+        .tt-btn-publish {
+          display: inline-flex;
+          align-items: center;
+          justify-content: center;
+          height: 36px;
+          padding: 0 14px;
+          border-radius: 10px;
+          border: 1px solid #15803d;
+          background: linear-gradient(135deg, #16a34a, #15803d);
+          color: #ffffff;
+          font-family: inherit;
+          font-size: 12px;
+          font-weight: 750;
+          white-space: nowrap;
+          cursor: pointer;
+          box-shadow: 0 4px 12px rgba(22, 163, 74, 0.22);
+          transition: filter 140ms ease-out, transform 120ms cubic-bezier(0.23, 1, 0.32, 1);
+        }
+
+        @media (hover: hover) and (pointer: fine) {
+          .tt-btn-publish:hover:not(:disabled) {
+            filter: brightness(1.06);
+          }
+        }
+
+        .tt-btn-publish:active:not(:disabled) {
+          transform: scale(0.97);
+        }
+
+        .tt-btn-publish:disabled {
+          opacity: 0.6;
+          cursor: not-allowed;
+        }
+
+        .tt-btn-discard {
+          display: inline-flex;
+          align-items: center;
+          justify-content: center;
+          height: 36px;
+          padding: 0 13px;
+          border-radius: 10px;
+          border: 1px solid #fecaca;
+          background: #fef2f2;
+          color: #b91c1c;
+          font-family: inherit;
+          font-size: 12px;
+          font-weight: 700;
+          white-space: nowrap;
+          cursor: pointer;
+          transition: background-color 140ms ease-out, border-color 140ms ease-out, transform 120ms cubic-bezier(0.23, 1, 0.32, 1);
+        }
+
+        @media (hover: hover) and (pointer: fine) {
+          .tt-btn-discard:hover:not(:disabled) {
+            background: #fee2e2;
+            border-color: #fca5a5;
+          }
+        }
+
+        .tt-btn-discard:active:not(:disabled) {
+          transform: scale(0.97);
+        }
+
+        .tt-btn-discard:disabled {
+          opacity: 0.6;
+          cursor: not-allowed;
         }
 
         /* =========================
@@ -1585,67 +1941,93 @@ export default function TimetableGrid() {
 
         .view-tabs {
           display: inline-flex;
-          gap: 4px;
-          padding: 4px;
-          border-radius: 11px;
+          align-items: center;
+          gap: 3px;
+          height: 36px;
+          padding: 3px;
+          border-radius: 10px;
           background: #f1f5f9;
+          border: 1px solid #e2e8f0;
         }
 
         .view-tab {
           display: inline-flex;
           align-items: center;
+          justify-content: center;
           gap: 6px;
-          padding: 8px 13px;
+          height: 28px;
+          padding: 0 12px;
           border: none;
-          border-radius: 8px;
+          border-radius: 7px;
           background: transparent;
           color: #64748b;
-          font-size: 11.5px;
+          font-size: 12px;
           font-weight: 700;
+          white-space: nowrap;
           cursor: pointer;
-          transition: all 0.15s ease;
+          transition: background-color 140ms ease-out, color 140ms ease-out, transform 120ms cubic-bezier(0.23, 1, 0.32, 1);
         }
 
-        .view-tab:hover {
-          color: #334155;
+        @media (hover: hover) and (pointer: fine) {
+          .view-tab:hover:not(.active) {
+            color: #1e293b;
+            background: rgba(255, 255, 255, 0.6);
+          }
+        }
+
+        .view-tab:active {
+          transform: scale(0.97);
         }
 
         .view-tab.active {
-          background: white;
+          background: #ffffff;
           color: #1d4ed8;
-          box-shadow: 0 3px 10px rgba(15, 23, 42, 0.08);
+          box-shadow: 0 2px 6px rgba(15, 23, 42, 0.08);
         }
 
         .filter-chip-row {
           display: flex;
           gap: 8px;
           flex-wrap: wrap;
-          padding: 16px 24px;
+          padding: 14px 24px;
           border-bottom: 1px solid #eef1f6;
         }
 
         .filter-chip {
-          padding: 7px 14px;
+          display: inline-flex;
+          align-items: center;
+          justify-content: center;
+          min-height: 32px;
+          padding: 0 14px;
           border-radius: 999px;
-          border: 1.5px solid #cbd5e1;
-          background: white;
-          color: #64748b;
+          border: 1px solid #dbe2ea;
+          background: #ffffff;
+          color: #475569;
           font-size: 12px;
-          font-weight: 700;
+          font-weight: 650;
+          white-space: nowrap;
           cursor: pointer;
-          transition: all 0.13s ease;
+          transition: background-color 140ms ease-out, border-color 140ms ease-out, color 140ms ease-out, transform 120ms cubic-bezier(0.23, 1, 0.32, 1);
         }
 
-        .filter-chip:hover {
-          border-color: #93c5fd;
-          background: #f6f9ff;
+        @media (hover: hover) and (pointer: fine) {
+          .filter-chip:hover:not(.active) {
+            border-color: #93c5fd;
+            background: #f8faff;
+            color: #1d4ed8;
+          }
+        }
+
+        .filter-chip:active {
+          transform: scale(0.97);
         }
 
         .filter-chip.active {
           border-color: #2563eb;
           background: #eff6ff;
           color: #1d4ed8;
-          box-shadow: 0 4px 10px rgba(15, 23, 42, 0.05);
+          font-weight: 750;
+          box-shadow: 0 2px 8px rgba(37, 99, 235, 0.12);
         }
 
         /* =========================
@@ -1697,59 +2079,73 @@ export default function TimetableGrid() {
         }
 
         .drill-chip {
-          padding: 6px 14px;
+          display: inline-flex;
+          align-items: center;
+          justify-content: center;
+          min-height: 32px;
+          padding: 0 14px;
           border-radius: 999px;
-          border: 1.5px solid #e2e8f0;
+          border: 1px solid #e2e8f0;
           background: #f8faff;
-          color: #64748b;
+          color: #475569;
           font-size: 12px;
           font-weight: 700;
           cursor: pointer;
-          transition: all 0.13s ease;
+          transition: background-color 140ms ease-out, border-color 140ms ease-out, color 140ms ease-out, transform 120ms cubic-bezier(0.23, 1, 0.32, 1);
           white-space: nowrap;
         }
 
+        .drill-chip:active {
+          transform: scale(0.97);
+        }
+
         /* Department chips – blue accent */
-        .drill-chip.dept-chip:hover {
-          border-color: #93c5fd;
-          background: #eff6ff;
-          color: #1d4ed8;
+        @media (hover: hover) and (pointer: fine) {
+          .drill-chip.dept-chip:hover:not(.active) {
+            border-color: #93c5fd;
+            background: #eff6ff;
+            color: #1d4ed8;
+          }
         }
         .drill-chip.dept-chip.active {
           border-color: #2563eb;
           background: linear-gradient(135deg, #eff6ff, #dbeafe);
           color: #1d4ed8;
-          box-shadow: 0 4px 12px rgba(37, 99, 235, 0.13);
+          box-shadow: 0 2px 8px rgba(37, 99, 235, 0.12);
         }
 
         /* Year chips – indigo accent */
-        .drill-chip.year-chip:hover {
-          border-color: #a5b4fc;
-          background: #eef2ff;
-          color: #4338ca;
+        @media (hover: hover) and (pointer: fine) {
+          .drill-chip.year-chip:hover:not(.active) {
+            border-color: #a5b4fc;
+            background: #eef2ff;
+            color: #4338ca;
+          }
         }
         .drill-chip.year-chip.active {
           border-color: #4f46e5;
           background: linear-gradient(135deg, #eef2ff, #e0e7ff);
           color: #3730a3;
-          box-shadow: 0 4px 12px rgba(79, 70, 229, 0.13);
+          box-shadow: 0 2px 8px rgba(79, 70, 229, 0.12);
         }
 
         /* Division chips – teal accent */
         .drill-chip.div-chip {
-          padding: 6px 18px;
-          font-size: 13px;
+          padding: 0 16px;
+          font-size: 12.5px;
         }
-        .drill-chip.div-chip:hover {
-          border-color: #5eead4;
-          background: #f0fdfa;
-          color: #0d9488;
+        @media (hover: hover) and (pointer: fine) {
+          .drill-chip.div-chip:hover:not(.active) {
+            border-color: #5eead4;
+            background: #f0fdfa;
+            color: #0d9488;
+          }
         }
         .drill-chip.div-chip.active {
           border-color: #0d9488;
           background: linear-gradient(135deg, #f0fdfa, #ccfbf1);
           color: #0f766e;
-          box-shadow: 0 4px 12px rgba(13, 148, 136, 0.15);
+          box-shadow: 0 2px 8px rgba(13, 148, 136, 0.14);
           font-weight: 800;
         }
 
@@ -1977,6 +2373,368 @@ export default function TimetableGrid() {
 
           .hero-actions button {
             flex: 1;
+          }
+        }
+
+        .tt-fullscreen-btn {
+          display: inline-flex;
+          align-items: center;
+          justify-content: center;
+          gap: 7px;
+          height: 36px;
+          padding: 0 14px;
+          border-radius: 10px;
+          border: 1px solid var(--border-color, #dfe6f1);
+          background: var(--bg-card, #ffffff);
+          color: var(--text-main, #1e293b);
+          font-family: inherit;
+          font-size: 12px;
+          font-weight: 700;
+          white-space: nowrap;
+          cursor: pointer;
+          transition: background-color 140ms ease-out, border-color 140ms ease-out, color 140ms ease-out, transform 120ms cubic-bezier(0.23, 1, 0.32, 1);
+        }
+
+        .tt-fs-sep {
+          width: 1px;
+          height: 22px;
+          background: var(--border-color, #e2e8f0);
+          margin: 0;
+          flex-shrink: 0;
+        }
+
+        @media (hover: hover) and (pointer: fine) {
+          .tt-fullscreen-btn:hover {
+            border-color: #93c5fd;
+            background: var(--sidebar-hover-bg, #eff6ff);
+            color: var(--nav-active-text, #1d4ed8);
+          }
+        }
+
+        .tt-fullscreen-btn:active {
+          transform: scale(0.97);
+        }
+
+        .tt-fullscreen-btn:focus-visible,
+        .tt-fs-exit-btn:focus-visible,
+        .tt-fs-select:focus-visible {
+          outline: 2px solid #2563eb;
+          outline-offset: 2px;
+        }
+
+        .tt-fs-overlay {
+          position: fixed;
+          inset: 0;
+          height: 100dvh;
+          width: 100vw;
+          overflow: hidden;
+          z-index: 99999;
+          background: var(--bg-page, #f7f9fc);
+          color: var(--text-main, #15213d);
+          display: flex;
+          flex-direction: column;
+          font-family: Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+          animation: ttFsEnter 200ms cubic-bezier(0.23, 1, 0.32, 1) forwards;
+        }
+
+        @keyframes ttFsEnter {
+          from { opacity: 0; transform: scale(0.975); }
+          to { opacity: 1; transform: scale(1); }
+        }
+
+        @media (prefers-reduced-motion: reduce) {
+          .tt-fs-overlay {
+            animation: ttFsFade 140ms ease-out forwards;
+          }
+          @keyframes ttFsFade {
+            from { opacity: 0; }
+            to { opacity: 1; }
+          }
+        }
+
+        .tt-fs-topbar {
+          display: flex;
+          align-items: center;
+          justify-content: space-between;
+          gap: 12px;
+          flex-wrap: wrap;
+          padding: 8px 18px;
+          background: var(--bg-card, #ffffff);
+          border-bottom: 1px solid var(--border-color, #dfe6f1);
+          box-shadow: 0 4px 16px rgba(15, 23, 42, 0.04);
+          flex-shrink: 0;
+        }
+
+        .tt-fs-left {
+          display: flex;
+          align-items: center;
+          gap: 10px;
+          min-width: 0;
+        }
+
+        .tt-fs-icon {
+          width: 34px;
+          height: 34px;
+          border-radius: 10px;
+          display: flex;
+          align-items: center;
+          justify-content: center;
+          background: var(--nav-active-bg, #edf3ff);
+          color: var(--nav-active-text, #2563eb);
+          flex-shrink: 0;
+        }
+
+        .tt-fs-title-row {
+          display: flex;
+          align-items: center;
+          gap: 7px;
+          flex-wrap: wrap;
+        }
+
+        .tt-fs-title {
+          margin: 0;
+          font-size: 15px;
+          font-weight: 800;
+          color: var(--text-main, #15213d);
+          letter-spacing: -0.02em;
+        }
+
+        .tt-fs-sub {
+          margin: 1px 0 0;
+          font-size: 11px;
+          color: var(--text-muted, #64748b);
+        }
+
+        .tt-fs-term-pill {
+          font-size: 10.5px;
+          font-weight: 700;
+          padding: 2px 7px;
+          border-radius: 999px;
+          background: var(--status-card-bg, #f1f5f9);
+          color: var(--text-muted, #475569);
+          border: 1px solid var(--border-color, #e2e8f0);
+        }
+
+        .tt-fs-status-pill {
+          font-size: 10px;
+          font-weight: 800;
+          padding: 2px 7px;
+          border-radius: 999px;
+        }
+
+        .tt-fs-status-pill.is-pub {
+          background: #dcfce7;
+          color: #166534;
+          border: 1px solid #bbf7d0;
+        }
+
+        .tt-fs-status-pill.is-draft {
+          background: #fef3c7;
+          color: #92400e;
+          border: 1px solid #fde68a;
+        }
+
+        .tt-fs-center,
+        .tt-fs-right {
+          display: flex;
+          align-items: center;
+          gap: 8px;
+          flex-wrap: wrap;
+        }
+
+        .tt-fs-select {
+          height: 36px;
+          max-width: 195px;
+          padding: 0 10px;
+          border-radius: 10px;
+          border: 1px solid var(--border-color, #dfe6f1);
+          background: var(--bg-card, #ffffff);
+          color: var(--text-main, #1e293b);
+          font-family: inherit;
+          font-size: 12px;
+          font-weight: 700;
+          cursor: pointer;
+        }
+
+        .tt-fs-exit-btn {
+          display: inline-flex;
+          align-items: center;
+          gap: 6px;
+          height: 36px;
+          padding: 0 12px;
+          border-radius: 10px;
+          border: 1px solid var(--border-color, #dfe6f1);
+          background: var(--status-card-bg, #f8fafc);
+          color: var(--text-main, #1e293b);
+          font-family: inherit;
+          font-size: 12px;
+          font-weight: 750;
+          cursor: pointer;
+          transition: background-color 140ms ease-out, border-color 140ms ease-out, transform 120ms ease-out;
+        }
+
+        @media (hover: hover) and (pointer: fine) {
+          .tt-fs-exit-btn:hover {
+            background: #fee2e2;
+            border-color: #fecaca;
+            color: #b91c1c;
+          }
+        }
+
+        .tt-fs-exit-btn:active {
+          transform: scale(0.97);
+        }
+
+        .tt-fs-kbd {
+          font-family: inherit;
+          font-size: 10px;
+          font-weight: 700;
+          padding: 1px 5px;
+          border-radius: 5px;
+          background: var(--bg-card, #ffffff);
+          border: 1px solid var(--border-color, #cbd5e1);
+          color: var(--text-muted, #64748b);
+        }
+
+        .tt-fs-body {
+          flex: 1;
+          min-height: 0;
+          overflow: hidden;
+          padding: 10px 16px 12px;
+          display: flex;
+          flex-direction: column;
+        }
+
+        .tt-fs-card {
+          flex: 1;
+          min-height: 0;
+          display: flex;
+          flex-direction: column;
+          background: var(--bg-card, #ffffff);
+          border: 1px solid var(--border-color, #dfe6f1);
+          border-radius: 16px;
+          padding: 10px 12px;
+          box-shadow: 0 12px 32px rgba(20, 35, 70, 0.06);
+          overflow: hidden;
+        }
+
+        .tt-fs-card .tt-table-scroll {
+          flex: 1;
+          min-height: 0;
+          overflow: hidden;
+          display: flex;
+          flex-direction: column;
+          border-radius: 12px;
+        }
+
+        .tt-fs-card .tt-table {
+          width: 100%;
+          height: 100%;
+          min-width: 0;
+          table-layout: fixed;
+        }
+
+        .tt-fs-card .tt-th {
+          padding: 6px 4px;
+          font-size: 10px;
+        }
+
+        .tt-fs-card .tt-th-day {
+          width: 106px;
+        }
+
+        .tt-fs-card .tt-day-cell {
+          padding: 4px 6px;
+          font-size: 11px;
+          vertical-align: middle;
+          white-space: normal;
+          line-height: 1.2;
+        }
+
+        .tt-fs-card .tt-td {
+          padding: 3px;
+          height: 1px;
+          vertical-align: stretch;
+        }
+
+        .tt-fs-card .tt-empty-cell {
+          height: 100%;
+          min-height: 0;
+          font-size: 12px;
+        }
+
+        .tt-fs-card .tt-entry {
+          height: 100%;
+          min-height: 0;
+          padding: 5px 7px;
+          border-radius: 7px;
+          display: flex;
+          flex-direction: column;
+          justify-content: center;
+          gap: 2px;
+          overflow: hidden;
+        }
+
+        .tt-fs-card .tt-entry:hover {
+          transform: none;
+          box-shadow: 0 2px 8px rgba(15, 23, 42, 0.08);
+        }
+
+        .tt-fs-card .tt-meta {
+          margin-top: 1px;
+          font-size: 9.5px;
+          line-height: 1.25;
+          white-space: nowrap;
+          overflow: hidden;
+          text-overflow: ellipsis;
+        }
+
+        .tt-fs-card .tt-block-tag {
+          font-size: 8.5px !important;
+          padding: 0 4px !important;
+        }
+
+        .tt-fs-card .tt-makeup-tag {
+          font-size: 8.5px !important;
+          padding: 1px 4px !important;
+          margin-top: 1px !important;
+        }
+
+        .tt-fs-legend {
+          padding: 8px 2px 0 !important;
+          gap: 6px !important;
+          flex-shrink: 0;
+        }
+
+        .tt-fs-legend .tt-legend-chip {
+          padding: 2px 8px;
+        }
+
+        .tt-fs-legend .tt-legend-name {
+          font-size: 10px;
+        }
+
+        @media (max-width: 760px) {
+          .tt-fs-body {
+            overflow: auto;
+          }
+          .tt-fs-card {
+            overflow: visible;
+            flex: 0 0 auto;
+          }
+          .tt-fs-card .tt-table-scroll {
+            overflow-x: auto;
+          }
+          .tt-fs-card .tt-table {
+            min-width: 720px;
+            height: auto;
+          }
+          .tt-fs-card .tt-td {
+            height: auto;
+          }
+          .tt-fs-card .tt-entry {
+            height: auto;
+            min-height: 56px;
           }
         }
 

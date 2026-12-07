@@ -3,9 +3,9 @@ from collections import Counter, defaultdict
 from datetime import date, datetime, timedelta
 from typing import Literal
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, Field, model_validator
-from sqlalchemy import func
+from sqlalchemy import case, func
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, selectinload
 
@@ -237,8 +237,71 @@ def _serialize_version(item, include_sessions=False):
 
 
 @router.get("/terms/{term_id}/versions")
-def list_versions(term_id: int, db: Session = Depends(get_db)):
+def list_versions(
+    term_id: int,
+    include_sessions: bool = Query(default=True),
+    include_active_sessions: bool = Query(default=False),
+    published_only: bool = Query(default=False),
+    db: Session = Depends(get_db),
+):
     _term(db, term_id)
+    if not include_sessions:
+        query = db.query(TimetableVersion).filter(TimetableVersion.term_id == term_id)
+        if published_only:
+            query = query.filter(TimetableVersion.status == "published")
+        rows = query.order_by(TimetableVersion.version_number.desc()).all()
+        version_ids = [r.version_id for r in rows]
+        counts_map = {}
+        if version_ids:
+            counts = (
+                db.query(
+                    ScheduledSession.version_id,
+                    func.count(ScheduledSession.session_id),
+                    func.sum(
+                        case(
+                            (
+                                (ScheduledSession.outcome_note.isnot(None))
+                                | (ScheduledSession.original_session_id.isnot(None)),
+                                1,
+                            ),
+                            else_=0,
+                        )
+                    ),
+                )
+                .filter(ScheduledSession.version_id.in_(version_ids))
+                .group_by(ScheduledSession.version_id)
+                .all()
+            )
+            counts_map = {vid: (int(total or 0), int(mk or 0)) for vid, total, mk in counts}
+
+        active_vid = None
+        if include_active_sessions and rows:
+            with_makeups = next((r for r in rows if counts_map.get(r.version_id, (0, 0))[1] > 0), None)
+            published_ver = next((r for r in rows if r.status == "published"), None)
+            chosen = with_makeups or published_ver or rows[0]
+            active_vid = chosen.version_id
+
+        active_sessions = []
+        if active_vid is not None:
+            active_sessions = [
+                _serialize_session(s)
+                for s in db.query(ScheduledSession)
+                .filter(ScheduledSession.version_id == active_vid)
+                .order_by(ScheduledSession.session_date, ScheduledSession.period_number, ScheduledSession.class_id)
+                .all()
+            ]
+
+        out = []
+        for row in rows:
+            data = _serialize_version(row, include_sessions=False)
+            total_cnt, mk_cnt = counts_map.get(row.version_id, (0, 0))
+            data["session_count"] = total_cnt
+            data["makeup_count"] = mk_cnt
+            if row.version_id == active_vid:
+                data["sessions"] = active_sessions
+            out.append(data)
+        return out
+
     rows = db.query(TimetableVersion).options(selectinload(TimetableVersion.sessions)).filter(TimetableVersion.term_id == term_id).order_by(TimetableVersion.version_number.desc()).all()
     return [_serialize_version(row, include_sessions=True) for row in rows]
 
