@@ -281,11 +281,14 @@ export default function LandingScreen({ onEnter }) {
     function onKey(e) {
       if (e.key === 'Enter' && step === 'welcome') {
         setStep('roles')
+      } else if (e.key === 'Escape' && selectedRole) {
+        setSelectedRole(null)
+        setAuthError('')
       }
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [step])
+  }, [step, selectedRole])
 
   // Cascading student options
   const departments = useMemo(() => {
@@ -794,6 +797,92 @@ export default function LandingScreen({ onEnter }) {
           color: #4c1d95;
           font-weight: 700;
         }
+
+        /* ── Centered Role Entry Modal ── */
+        .role-modal-overlay {
+          position: fixed;
+          inset: 0;
+          z-index: 10050;
+          background: rgba(15, 23, 42, 0.45);
+          backdrop-filter: blur(8px);
+          -webkit-backdrop-filter: blur(8px);
+          display: flex;
+          align-items: center;
+          justify-content: center;
+          padding: 20px;
+          animation: roleFadeUp 0.2s ease forwards;
+        }
+
+        .role-modal-box {
+          position: relative;
+          width: 100%;
+          max-width: 520px;
+          max-height: 90vh;
+          overflow-y: auto;
+          background: #ffffff;
+          border-radius: 26px;
+          border: 1px solid rgba(226, 232, 240, 0.9);
+          box-shadow: 0 30px 70px -15px rgba(15, 23, 42, 0.35), 0 0 0 1px rgba(255, 255, 255, 0.8);
+          padding: 28px 28px 26px;
+          animation: roleFadeUp 0.24s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+        }
+
+        .role-modal-box.wide {
+          max-width: 620px;
+        }
+
+        .role-modal-box.shake {
+          animation: cardShake 0.42s ease;
+        }
+
+        .role-modal-close {
+          position: absolute;
+          top: 16px;
+          right: 16px;
+          width: 34px;
+          height: 34px;
+          border-radius: 10px;
+          border: 1px solid #e2e8f0;
+          background: #f8fafc;
+          color: #64748b;
+          font-size: 16px;
+          cursor: pointer;
+          display: flex;
+          align-items: center;
+          justify-content: center;
+          transition: all 0.15s ease;
+        }
+
+        .role-modal-close:hover {
+          background: #e2e8f0;
+          color: #0f172a;
+        }
+
+        .teacher-modal-grid {
+          display: grid;
+          grid-template-columns: repeat(2, minmax(0, 1fr));
+          gap: 8px;
+          max-height: 220px;
+          overflow-y: auto;
+          padding: 6px;
+          border-radius: 14px;
+          background: #f8fafc;
+          border: 1px solid #e2e8f0;
+        }
+
+        @media (max-width: 560px) {
+          .teacher-modal-grid {
+            grid-template-columns: 1fr;
+          }
+        }
+
+        .teacher-modal-grid::-webkit-scrollbar {
+          width: 6px;
+        }
+        .teacher-modal-grid::-webkit-scrollbar-thumb {
+          background: #cbd5e1;
+          border-radius: 999px;
+        }
       `}</style>
 
       <div
@@ -1070,11 +1159,11 @@ export default function LandingScreen({ onEnter }) {
               </p>
             </div>
 
-            {/* 3 Role Cards */}
+            {/* 3 Symmetrical Circular Profile Cards */}
             <div className="role-cards-grid">
               {/* 1. ADMIN CARD */}
               <div
-                className={`role-card ${selectedRole === 'admin' ? 'active' : ''} ${selectedRole === 'admin' && shakeCard ? 'shake' : ''}`}
+                className={`role-card ${selectedRole === 'admin' ? 'active' : ''}`}
                 onClick={() => selectCard('admin')}
                 style={{
                   '--role-accent': '#2563eb',
@@ -1094,45 +1183,17 @@ export default function LandingScreen({ onEnter }) {
                 <h2 style={{ margin: 0, fontSize: 19, fontWeight: 800, color: '#0f172a', letterSpacing: '-0.02em' }}>
                   Administrator
                 </h2>
-                <p style={{ margin: '6px 0 0', fontSize: 13, color: '#64748b', lineHeight: 1.55 }}>
+                <p style={{ margin: '6px 0 0', fontSize: 13, color: '#64748b', lineHeight: 1.55, flex: 1 }}>
                   Full control over departments, subjects, constraints, calendar approvals, CP-SAT generation, and publishing.
                 </p>
-
-                {selectedRole === 'admin' ? (
-                  <form className="role-form-panel" onSubmit={handleRoleSubmit} onClick={e => e.stopPropagation()}>
-                    <label style={{ fontSize: 11.5, fontWeight: 700, color: '#334155' }}>
-                      Admin Passcode
-                      <input
-                        type="password"
-                        inputMode="numeric"
-                        className="role-input"
-                        style={{ marginTop: 5 }}
-                        placeholder="Enter 4-digit PIN"
-                        value={pin}
-                        onChange={e => { setPin(e.target.value); setAuthError('') }}
-                        autoFocus
-                      />
-                    </label>
-                    <div style={{ fontSize: 11, color: '#64748b' }}>
-                      Default demo PIN: <strong style={{ color: '#1d4ed8' }}>{ROLE_PINS.admin}</strong>
-                    </div>
-                    {authError && (
-                      <div style={{ fontSize: 12, fontWeight: 600, color: '#dc2626' }}>{authError}</div>
-                    )}
-                    <button type="submit" className="role-submit-btn">
-                      Enter Admin Mode →
-                    </button>
-                  </form>
-                ) : (
-                  <div className="role-cta-pill">
-                    Select Administrator →
-                  </div>
-                )}
+                <div className="role-cta-pill">
+                  Select Administrator →
+                </div>
               </div>
 
               {/* 2. TEACHER CARD */}
               <div
-                className={`role-card ${selectedRole === 'teacher' ? 'active' : ''} ${selectedRole === 'teacher' && shakeCard ? 'shake' : ''}`}
+                className={`role-card ${selectedRole === 'teacher' ? 'active' : ''}`}
                 onClick={() => selectCard('teacher')}
                 style={{
                   '--role-accent': '#7c3aed',
@@ -1152,118 +1213,17 @@ export default function LandingScreen({ onEnter }) {
                 <h2 style={{ margin: 0, fontSize: 19, fontWeight: 800, color: '#0f172a', letterSpacing: '-0.02em' }}>
                   Faculty / Teacher
                 </h2>
-                <p style={{ margin: '6px 0 0', fontSize: 13, color: '#64748b', lineHeight: 1.55 }}>
+                <p style={{ margin: '6px 0 0', fontSize: 13, color: '#64748b', lineHeight: 1.55, flex: 1 }}>
                   View your published teaching schedule, update your slot availability directly for the solver, and check calendar dates.
                 </p>
-
-                {selectedRole === 'teacher' ? (
-                  <form className="role-form-panel" onSubmit={handleRoleSubmit} onClick={e => e.stopPropagation()}>
-                    <div className="teacher-picker-wrap">
-                      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-                        <span style={{ fontSize: 11.5, fontWeight: 700, color: '#334155' }}>
-                          Select Faculty Profile
-                        </span>
-                        <span style={{ fontSize: 10.5, fontWeight: 600, color: '#7c3aed' }}>
-                          {teachers.length} faculty
-                        </span>
-                      </div>
-
-                      <div className="teacher-search-box">
-                        <span className="teacher-search-icon">
-                          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round">
-                            <circle cx="11" cy="11" r="8" />
-                            <path d="m21 21-4.3-4.3" />
-                          </svg>
-                        </span>
-                        <input
-                          type="text"
-                          className="teacher-search-input"
-                          placeholder="Search your name..."
-                          value={teacherSearch}
-                          onChange={e => setTeacherSearch(e.target.value)}
-                        />
-                        {teacherSearch && (
-                          <button
-                            type="button"
-                            className="teacher-search-clear"
-                            onClick={() => setTeacherSearch('')}
-                            title="Clear search"
-                          >
-                            ✕
-                          </button>
-                        )}
-                      </div>
-
-                      <div className="teacher-list-scroll">
-                        {loadingDirectory ? (
-                          <div style={{ padding: '14px 8px', textAlign: 'center', fontSize: 12, color: '#64748b' }}>
-                            Loading faculty...
-                          </div>
-                        ) : (() => {
-                          const q = teacherSearch.trim().toLowerCase()
-                          const filtered = q
-                            ? teachers.filter(t => t.teacher_name.toLowerCase().includes(q))
-                            : teachers
-                          if (filtered.length === 0) {
-                            return (
-                              <div style={{ padding: '14px 8px', textAlign: 'center', fontSize: 12, color: '#64748b' }}>
-                                No faculty matched &ldquo;{teacherSearch}&rdquo;
-                              </div>
-                            )
-                          }
-                          return filtered.map(t => {
-                            const isSelected = String(t.teacher_id) === String(selectedTeacherId)
-                            return (
-                              <button
-                                key={t.teacher_id}
-                                type="button"
-                                className={`teacher-item-btn ${isSelected ? 'selected' : ''}`}
-                                onClick={() => { setSelectedTeacherId(String(t.teacher_id)); setAuthError('') }}
-                              >
-                                <span className="teacher-item-avatar">{getInitials(t.teacher_name)}</span>
-                                <span className="teacher-item-name">{t.teacher_name}</span>
-                                {isSelected && (
-                                  <span style={{ color: '#7c3aed', fontSize: 13, fontWeight: 800 }}>✓</span>
-                                )}
-                              </button>
-                            )
-                          })
-                        })()}
-                      </div>
-                    </div>
-
-                    <label style={{ fontSize: 11.5, fontWeight: 700, color: '#334155' }}>
-                      Teacher Passcode
-                      <input
-                        type="password"
-                        inputMode="numeric"
-                        className="role-input"
-                        style={{ marginTop: 5 }}
-                        placeholder="Enter 4-digit PIN"
-                        value={pin}
-                        onChange={e => { setPin(e.target.value); setAuthError('') }}
-                      />
-                    </label>
-                    <div style={{ fontSize: 11, color: '#64748b' }}>
-                      Default demo PIN: <strong style={{ color: '#6d28d9' }}>{ROLE_PINS.teacher}</strong>
-                    </div>
-                    {authError && (
-                      <div style={{ fontSize: 12, fontWeight: 600, color: '#dc2626' }}>{authError}</div>
-                    )}
-                    <button type="submit" className="role-submit-btn">
-                      Enter Teacher Mode →
-                    </button>
-                  </form>
-                ) : (
-                  <div className="role-cta-pill">
-                    Select Faculty →
-                  </div>
-                )}
+                <div className="role-cta-pill">
+                  Select Faculty →
+                </div>
               </div>
 
               {/* 3. STUDENT CARD */}
               <div
-                className={`role-card student-card ${selectedRole === 'student' ? 'active' : ''} ${selectedRole === 'student' && shakeCard ? 'shake' : ''}`}
+                className={`role-card ${selectedRole === 'student' ? 'active' : ''}`}
                 onClick={() => selectCard('student')}
                 style={{
                   '--role-accent': '#059669',
@@ -1283,98 +1243,319 @@ export default function LandingScreen({ onEnter }) {
                 <h2 style={{ margin: 0, fontSize: 19, fontWeight: 800, color: '#0f172a', letterSpacing: '-0.02em' }}>
                   Student Portal
                 </h2>
-                <p style={{ margin: '6px 0 0', fontSize: 13, color: '#64748b', lineHeight: 1.55 }}>
+                <p style={{ margin: '6px 0 0', fontSize: 13, color: '#64748b', lineHeight: 1.55, flex: 1 }}>
                   Browse your division's published timetable, classroom &amp; lab locations, makeup lectures, and approved holidays.
                 </p>
-
-                {selectedRole === 'student' ? (
-                  <form className="role-form-panel" onSubmit={handleRoleSubmit} onClick={e => e.stopPropagation()}>
-                    {departments.length > 0 && (
-                      <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 }}>
-                        <label style={{ fontSize: 11.5, fontWeight: 700, color: '#334155' }}>
-                          Department
-                          <div className="role-icon-select-wrap">
-                            <span className="role-icon-select-icon">
-                              <Layers size={15} strokeWidth={2} aria-hidden="true" />
-                            </span>
-                            <select
-                              className="role-select"
-                              value={selectedDept}
-                              onChange={e => {
-                                const nextDept = e.target.value
-                                setSelectedDept(nextDept)
-                                setSelectedYear('')
-                                setSelectedClassId('')
-                                setAuthError('')
-                              }}
-                            >
-                              <option value="">Select Department</option>
-                              {departments.map(d => <option key={d} value={d}>{d}</option>)}
-                            </select>
-                          </div>
-                        </label>
-                        <label style={{ fontSize: 11.5, fontWeight: 700, color: '#334155' }}>
-                          Year
-                          <div className="role-icon-select-wrap">
-                            <span className="role-icon-select-icon">
-                              <Calendar size={15} strokeWidth={2} aria-hidden="true" />
-                            </span>
-                            <select
-                              className="role-select"
-                              value={selectedYear}
-                              onChange={e => {
-                                const nextYear = e.target.value
-                                setSelectedYear(nextYear)
-                                setSelectedClassId('')
-                                setAuthError('')
-                              }}
-                            >
-                              <option value="">Select Year</option>
-                              {yearsForDept.map(y => <option key={y} value={y}>{yearLabel(y)}</option>)}
-                            </select>
-                          </div>
-                        </label>
-                      </div>
-                    )}
-
-                    <div style={{ display: 'flex', flexDirection: 'column', gap: 5 }}>
-                      <span style={{ fontSize: 11.5, fontWeight: 700, color: '#334155' }}>
-                        Division / Class
-                      </span>
-                      <StudentDivisionPicker
-                        classes={classes}
-                        selectedDept={selectedDept}
-                        selectedYear={selectedYear}
-                        selectedClassId={selectedClassId}
-                        loading={loadingDirectory}
-                        onSelectClass={chosen => {
-                          setSelectedClassId(String(chosen.class_id))
-                          if (chosen.department) setSelectedDept(chosen.department)
-                          if (chosen.year_of_study) setSelectedYear(String(chosen.year_of_study))
-                          setAuthError('')
-                        }}
-                        onClear={() => {
-                          setSelectedClassId('')
-                          setSelectedDept('')
-                          setSelectedYear('')
-                          setAuthError('')
-                        }}
-                      />
-                    </div>
-                    {authError && (
-                      <div style={{ fontSize: 12, fontWeight: 600, color: '#dc2626' }}>{authError}</div>
-                    )}
-                    <button type="submit" className="role-submit-btn">
-                      View Class Timetable →
-                    </button>
-                  </form>
-                ) : (
-                  <div className="role-cta-pill">
-                    Select Student →
-                  </div>
-                )}
+                <div className="role-cta-pill">
+                  Select Student →
+                </div>
               </div>
             </div>
+
+            {/* ── Centered Modal for Selected Role ── */}
+            {selectedRole && (() => {
+              const roleTheme = selectedRole === 'admin'
+                ? {
+                    title: 'Administrator Sign In',
+                    subtitle: 'Enter your administrator passcode to unlock full scheduling controls.',
+                    icon: <AdminBadgeIcon />,
+                    accent: '#2563eb',
+                    gradient: 'linear-gradient(135deg, #1d4ed8 0%, #3b82f6 100%)',
+                    softBg: 'rgba(37, 99, 235, 0.1)',
+                    softBorder: 'rgba(37, 99, 235, 0.22)',
+                    shadow: 'rgba(37, 99, 235, 0.45)',
+                  }
+                : selectedRole === 'teacher'
+                  ? {
+                      title: 'Faculty / Teacher Sign In',
+                      subtitle: 'Choose your faculty profile and enter your passcode to continue.',
+                      icon: <TeacherBadgeIcon />,
+                      accent: '#7c3aed',
+                      gradient: 'linear-gradient(135deg, #6d28d9 0%, #8b5cf6 100%)',
+                      softBg: 'rgba(124, 58, 237, 0.1)',
+                      softBorder: 'rgba(124, 58, 237, 0.22)',
+                      shadow: 'rgba(124, 58, 237, 0.45)',
+                    }
+                  : {
+                      title: 'Student Portal',
+                      subtitle: 'Select your Department, Year, and Division to view your published timetable.',
+                      icon: <StudentBadgeIcon />,
+                      accent: '#059669',
+                      gradient: 'linear-gradient(135deg, #059669 0%, #10b981 100%)',
+                      softBg: 'rgba(5, 150, 105, 0.1)',
+                      softBorder: 'rgba(5, 150, 105, 0.22)',
+                      shadow: 'rgba(5, 150, 105, 0.45)',
+                    }
+
+              return (
+                <div
+                  className="role-modal-overlay"
+                  onClick={() => { setSelectedRole(null); setAuthError('') }}
+                >
+                  <div
+                    className={`role-modal-box ${selectedRole === 'teacher' ? 'wide' : ''} ${shakeCard ? 'shake' : ''}`}
+                    onClick={e => e.stopPropagation()}
+                    style={{
+                      '--role-accent': roleTheme.accent,
+                      '--role-gradient': roleTheme.gradient,
+                      '--role-soft-bg': roleTheme.softBg,
+                      '--role-soft-border': roleTheme.softBorder,
+                      '--role-shadow': roleTheme.shadow,
+                    }}
+                  >
+                    <div className="role-card-accent-bar" />
+                    <button
+                      type="button"
+                      className="role-modal-close"
+                      onClick={() => { setSelectedRole(null); setAuthError('') }}
+                      aria-label="Close modal"
+                    >
+                      ✕
+                    </button>
+
+                    <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', textAlign: 'center', marginBottom: 18 }}>
+                      <div className="role-avatar-ring" style={{ width: 78, height: 78 }}>
+                        <div className="role-avatar-circle">{roleTheme.icon}</div>
+                      </div>
+                      <h2 style={{ margin: '12px 0 0', fontSize: 21, fontWeight: 800, color: '#0f172a', letterSpacing: '-0.02em' }}>
+                        {roleTheme.title}
+                      </h2>
+                      <p style={{ margin: '5px 0 0', fontSize: 13, color: '#64748b', maxWidth: 420 }}>
+                        {roleTheme.subtitle}
+                      </p>
+                    </div>
+
+                    <form onSubmit={handleRoleSubmit} style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
+                      {selectedRole === 'admin' && (
+                        <>
+                          <label style={{ fontSize: 12, fontWeight: 700, color: '#334155' }}>
+                            Admin Passcode
+                            <input
+                              type="password"
+                              inputMode="numeric"
+                              className="role-input"
+                              style={{ marginTop: 6 }}
+                              placeholder="Enter 4-digit PIN"
+                              value={pin}
+                              onChange={e => { setPin(e.target.value); setAuthError('') }}
+                              autoFocus
+                            />
+                          </label>
+                          <div style={{ fontSize: 11.5, color: '#64748b' }}>
+                            Default demo PIN: <strong style={{ color: '#1d4ed8' }}>{ROLE_PINS.admin}</strong>
+                          </div>
+                        </>
+                      )}
+
+                      {selectedRole === 'teacher' && (
+                        <>
+                          <div className="teacher-picker-wrap">
+                            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+                              <span style={{ fontSize: 12, fontWeight: 700, color: '#334155' }}>
+                                Select Faculty Profile
+                              </span>
+                              <span style={{ fontSize: 11, fontWeight: 650, color: '#7c3aed' }}>
+                                {teachers.length} faculty members
+                              </span>
+                            </div>
+
+                            <div className="teacher-search-box">
+                              <span className="teacher-search-icon">
+                                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round">
+                                  <circle cx="11" cy="11" r="8" />
+                                  <path d="m21 21-4.3-4.3" />
+                                </svg>
+                              </span>
+                              <input
+                                type="text"
+                                className="teacher-search-input"
+                                placeholder="Search professor by name..."
+                                value={teacherSearch}
+                                onChange={e => setTeacherSearch(e.target.value)}
+                                autoFocus
+                              />
+                              {teacherSearch && (
+                                <button
+                                  type="button"
+                                  className="teacher-search-clear"
+                                  onClick={() => setTeacherSearch('')}
+                                  title="Clear search"
+                                >
+                                  ✕
+                                </button>
+                              )}
+                            </div>
+
+                            <div className="teacher-modal-grid">
+                              {loadingDirectory ? (
+                                <div style={{ gridColumn: '1 / -1', padding: '18px 8px', textAlign: 'center', fontSize: 12.5, color: '#64748b' }}>
+                                  Loading faculty...
+                                </div>
+                              ) : (() => {
+                                const q = teacherSearch.trim().toLowerCase()
+                                const filtered = q
+                                  ? teachers.filter(t => t.teacher_name.toLowerCase().includes(q))
+                                  : teachers
+                                if (filtered.length === 0) {
+                                  return (
+                                    <div style={{ gridColumn: '1 / -1', padding: '18px 8px', textAlign: 'center', fontSize: 12.5, color: '#64748b' }}>
+                                      No faculty matched &ldquo;{teacherSearch}&rdquo;
+                                    </div>
+                                  )
+                                }
+                                return filtered.map(t => {
+                                  const isSelected = String(t.teacher_id) === String(selectedTeacherId)
+                                  return (
+                                    <button
+                                      key={t.teacher_id}
+                                      type="button"
+                                      className={`teacher-item-btn ${isSelected ? 'selected' : ''}`}
+                                      onClick={() => { setSelectedTeacherId(String(t.teacher_id)); setAuthError('') }}
+                                    >
+                                      <span className="teacher-item-avatar">{getInitials(t.teacher_name)}</span>
+                                      <span className="teacher-item-name">{t.teacher_name}</span>
+                                      {isSelected && (
+                                        <span style={{ color: '#7c3aed', fontSize: 13, fontWeight: 800 }}>✓</span>
+                                      )}
+                                    </button>
+                                  )
+                                })
+                              })()}
+                            </div>
+                          </div>
+
+                          <label style={{ fontSize: 12, fontWeight: 700, color: '#334155' }}>
+                            Teacher Passcode
+                            <input
+                              type="password"
+                              inputMode="numeric"
+                              className="role-input"
+                              style={{ marginTop: 6 }}
+                              placeholder="Enter 4-digit PIN"
+                              value={pin}
+                              onChange={e => { setPin(e.target.value); setAuthError('') }}
+                            />
+                          </label>
+                          <div style={{ fontSize: 11.5, color: '#64748b' }}>
+                            Default demo PIN: <strong style={{ color: '#6d28d9' }}>{ROLE_PINS.teacher}</strong>
+                          </div>
+                        </>
+                      )}
+
+                      {selectedRole === 'student' && (
+                        <>
+                          {departments.length > 0 && (
+                            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 }}>
+                              <label style={{ fontSize: 12, fontWeight: 700, color: '#334155' }}>
+                                Department
+                                <div className="role-icon-select-wrap">
+                                  <span className="role-icon-select-icon">
+                                    <Layers size={15} strokeWidth={2} aria-hidden="true" />
+                                  </span>
+                                  <select
+                                    className="role-select"
+                                    value={selectedDept}
+                                    onChange={e => {
+                                      const nextDept = e.target.value
+                                      setSelectedDept(nextDept)
+                                      setSelectedYear('')
+                                      setSelectedClassId('')
+                                      setAuthError('')
+                                    }}
+                                  >
+                                    <option value="">Select Department</option>
+                                    {departments.map(d => <option key={d} value={d}>{d}</option>)}
+                                  </select>
+                                </div>
+                              </label>
+                              <label style={{ fontSize: 12, fontWeight: 700, color: '#334155' }}>
+                                Year
+                                <div className="role-icon-select-wrap">
+                                  <span className="role-icon-select-icon">
+                                    <Calendar size={15} strokeWidth={2} aria-hidden="true" />
+                                  </span>
+                                  <select
+                                    className="role-select"
+                                    value={selectedYear}
+                                    onChange={e => {
+                                      const nextYear = e.target.value
+                                      setSelectedYear(nextYear)
+                                      setSelectedClassId('')
+                                      setAuthError('')
+                                    }}
+                                  >
+                                    <option value="">Select Year</option>
+                                    {yearsForDept.map(y => <option key={y} value={y}>{yearLabel(y)}</option>)}
+                                  </select>
+                                </div>
+                              </label>
+                            </div>
+                          )}
+
+                          <div style={{ display: 'flex', flexDirection: 'column', gap: 5 }}>
+                            <span style={{ fontSize: 12, fontWeight: 700, color: '#334155' }}>
+                              Division / Class
+                            </span>
+                            <StudentDivisionPicker
+                              classes={classes}
+                              selectedDept={selectedDept}
+                              selectedYear={selectedYear}
+                              selectedClassId={selectedClassId}
+                              loading={loadingDirectory}
+                              onSelectClass={chosen => {
+                                setSelectedClassId(String(chosen.class_id))
+                                if (chosen.department) setSelectedDept(chosen.department)
+                                if (chosen.year_of_study) setSelectedYear(String(chosen.year_of_study))
+                                setAuthError('')
+                              }}
+                              onClear={() => {
+                                setSelectedClassId('')
+                                setSelectedDept('')
+                                setSelectedYear('')
+                                setAuthError('')
+                              }}
+                            />
+                          </div>
+                        </>
+                      )}
+
+                      {authError && (
+                        <div style={{ fontSize: 12.5, fontWeight: 600, color: '#dc2626', background: '#fef2f2', border: '1px solid #fecaca', borderRadius: 9, padding: '8px 12px' }}>
+                          {authError}
+                        </div>
+                      )}
+
+                      <div style={{ display: 'flex', gap: 10, marginTop: 4 }}>
+                        <button
+                          type="button"
+                          onClick={() => { setSelectedRole(null); setAuthError('') }}
+                          style={{
+                            padding: '11px 18px',
+                            borderRadius: 11,
+                            border: '1.5px solid #e2e8f0',
+                            background: '#ffffff',
+                            color: '#475569',
+                            fontSize: 13.5,
+                            fontWeight: 650,
+                            cursor: 'pointer',
+                            fontFamily: 'inherit',
+                          }}
+                        >
+                          Cancel
+                        </button>
+                        <button type="submit" className="role-submit-btn" style={{ flex: 1 }}>
+                          {selectedRole === 'admin'
+                            ? 'Enter Admin Mode →'
+                            : selectedRole === 'teacher'
+                              ? 'Enter Teacher Mode →'
+                              : 'View Class Timetable →'}
+                        </button>
+                      </div>
+                    </form>
+                  </div>
+                </div>
+              )
+            })()}
           </div>
         )}
       </div>
