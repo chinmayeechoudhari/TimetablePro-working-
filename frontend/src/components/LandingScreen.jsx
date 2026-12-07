@@ -1,4 +1,5 @@
 import { useState, useEffect, useRef, useMemo } from 'react'
+import { createPortal } from 'react-dom'
 import axios from 'axios'
 import { Calendar, Layers } from 'lucide-react'
 import { API_BASE } from '../lib/config'
@@ -622,6 +623,7 @@ export default function LandingScreen({ onEnter }) {
         }
 
         .role-input, .role-select {
+          display: block;
           width: 100%;
           box-sizing: border-box;
           border: 1.5px solid #dbe2ea;
@@ -803,9 +805,7 @@ export default function LandingScreen({ onEnter }) {
           position: fixed;
           inset: 0;
           z-index: 10050;
-          background: rgba(15, 23, 42, 0.45);
-          backdrop-filter: blur(8px);
-          -webkit-backdrop-filter: blur(8px);
+          background: rgba(15, 23, 42, 0.32);
           display: flex;
           align-items: center;
           justify-content: center;
@@ -1287,7 +1287,7 @@ export default function LandingScreen({ onEnter }) {
                       shadow: 'rgba(5, 150, 105, 0.45)',
                     }
 
-              return (
+              return createPortal(
                 <div
                   className="role-modal-overlay"
                   onClick={() => { setSelectedRole(null); setAuthError('') }}
@@ -1553,7 +1553,8 @@ export default function LandingScreen({ onEnter }) {
                       </div>
                     </form>
                   </div>
-                </div>
+                </div>,
+                document.body
               )
             })()}
           </div>
