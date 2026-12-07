@@ -189,6 +189,14 @@ const StudentBadgeIcon = () => (
 
 const yearLabel = y => ({ 1: '1st Year', 2: '2nd Year', 3: '3rd Year', 4: '4th Year' }[y] || `${y}th Year`)
 
+function getInitials(name) {
+  const cleaned = String(name || '').replace(/^(dr\.?|prof\.?|mr\.?|ms\.?|mrs\.?)\s+/i, '').trim()
+  const parts = cleaned.split(/\s+/).filter(Boolean)
+  if (parts.length === 0) return 'FC'
+  if (parts.length === 1) return parts[0].slice(0, 2).toUpperCase()
+  return (parts[0][0] + parts[parts.length - 1][0]).toUpperCase()
+}
+
 function parseClassFallback(name) {
   const m = String(name || '').match(/^(.+?)\s+(\d+)(?:st|nd|rd|th)\s+Year\s+[-–]\s+(\S+)$/i)
   if (m) return { department: m[1].trim(), year_of_study: parseInt(m[2], 10), division: m[3].trim() }
@@ -211,6 +219,7 @@ export default function LandingScreen({ onEnter }) {
 
   // Directory data for Teacher & Student selectors
   const [teachers, setTeachers] = useState([])
+  const [teacherSearch, setTeacherSearch] = useState('')
   const [selectedTeacherId, setSelectedTeacherId] = useState('')
   const [classes, setClasses] = useState([])
   const [selectedDept, setSelectedDept] = useState('')
@@ -590,6 +599,138 @@ export default function LandingScreen({ onEnter }) {
         .role-submit-btn:active {
           transform: translateY(0);
         }
+
+        .teacher-picker-wrap {
+          display: flex;
+          flex-direction: column;
+          gap: 7px;
+        }
+
+        .teacher-search-box {
+          position: relative;
+          display: flex;
+          align-items: center;
+        }
+
+        .teacher-search-icon {
+          position: absolute;
+          left: 10px;
+          color: #94a3b8;
+          pointer-events: none;
+          display: flex;
+        }
+
+        .teacher-search-input {
+          width: 100%;
+          box-sizing: border-box;
+          border: 1.5px solid #dbe2ea;
+          border-radius: 10px;
+          padding: 8px 28px 8px 31px;
+          font-size: 12.5px;
+          font-weight: 500;
+          color: #0f172a;
+          background: #f8fafc;
+          outline: none;
+          font-family: inherit;
+          transition: border-color 0.15s, background 0.15s, box-shadow 0.15s;
+        }
+
+        .teacher-search-input:focus {
+          border-color: #7c3aed;
+          background: #ffffff;
+          box-shadow: 0 0 0 3px rgba(124, 58, 237, 0.1);
+        }
+
+        .teacher-search-clear {
+          position: absolute;
+          right: 8px;
+          border: none;
+          background: transparent;
+          color: #94a3b8;
+          font-size: 12px;
+          cursor: pointer;
+          padding: 2px 4px;
+        }
+
+        .teacher-list-scroll {
+          max-height: 162px;
+          overflow-y: auto;
+          display: flex;
+          flex-direction: column;
+          gap: 5px;
+          padding: 4px;
+          border-radius: 12px;
+          background: #f8fafc;
+          border: 1px solid #e2e8f0;
+        }
+
+        .teacher-list-scroll::-webkit-scrollbar {
+          width: 5px;
+        }
+        .teacher-list-scroll::-webkit-scrollbar-thumb {
+          background: #cbd5e1;
+          border-radius: 999px;
+        }
+
+        .teacher-item-btn {
+          width: 100%;
+          border: 1px solid transparent;
+          border-radius: 9px;
+          padding: 6px 9px;
+          background: #ffffff;
+          display: flex;
+          align-items: center;
+          gap: 9px;
+          cursor: pointer;
+          text-align: left;
+          font-family: inherit;
+          transition: background 0.14s ease, border-color 0.14s ease, transform 0.12s ease;
+        }
+
+        .teacher-item-btn:hover {
+          background: #f5f3ff;
+          border-color: #ddd6fe;
+        }
+
+        .teacher-item-btn.selected {
+          background: linear-gradient(135deg, #f5f3ff 0%, #ede9fe 100%);
+          border-color: #7c3aed;
+          box-shadow: 0 2px 8px rgba(124, 58, 237, 0.14);
+        }
+
+        .teacher-item-avatar {
+          width: 28px;
+          height: 28px;
+          border-radius: 8px;
+          background: linear-gradient(135deg, #ede9fe, #ddd6fe);
+          color: #6d28d9;
+          font-size: 11px;
+          font-weight: 800;
+          display: flex;
+          align-items: center;
+          justify-content: center;
+          flex-shrink: 0;
+        }
+
+        .teacher-item-btn.selected .teacher-item-avatar {
+          background: linear-gradient(135deg, #6d28d9, #8b5cf6);
+          color: #ffffff;
+        }
+
+        .teacher-item-name {
+          flex: 1;
+          font-size: 12.5px;
+          font-weight: 600;
+          color: #1e293b;
+          white-space: nowrap;
+          overflow: hidden;
+          text-overflow: ellipsis;
+        }
+
+        .teacher-item-btn.selected .teacher-item-name {
+          color: #4c1d95;
+          font-weight: 700;
+        }
       `}</style>
 
       <div
@@ -950,26 +1091,80 @@ export default function LandingScreen({ onEnter }) {
 
                 {selectedRole === 'teacher' ? (
                   <form className="role-form-panel" onSubmit={handleRoleSubmit} onClick={e => e.stopPropagation()}>
-                    <label style={{ fontSize: 11.5, fontWeight: 700, color: '#334155' }}>
-                      Faculty Profile
-                      <select
-                        className="role-select"
-                        style={{ marginTop: 5 }}
-                        value={selectedTeacherId}
-                        onChange={e => { setSelectedTeacherId(e.target.value); setAuthError('') }}
-                        disabled={loadingDirectory}
-                      >
-                        {teachers.length === 0 ? (
-                          <option value="">{loadingDirectory ? 'Loading faculty...' : 'No teachers found'}</option>
-                        ) : (
-                          teachers.map(t => (
-                            <option key={t.teacher_id} value={t.teacher_id}>
-                              {t.teacher_name}
-                            </option>
-                          ))
+                    <div className="teacher-picker-wrap">
+                      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+                        <span style={{ fontSize: 11.5, fontWeight: 700, color: '#334155' }}>
+                          Select Faculty Profile
+                        </span>
+                        <span style={{ fontSize: 10.5, fontWeight: 600, color: '#7c3aed' }}>
+                          {teachers.length} faculty
+                        </span>
+                      </div>
+
+                      <div className="teacher-search-box">
+                        <span className="teacher-search-icon">
+                          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round">
+                            <circle cx="11" cy="11" r="8" />
+                            <path d="m21 21-4.3-4.3" />
+                          </svg>
+                        </span>
+                        <input
+                          type="text"
+                          className="teacher-search-input"
+                          placeholder="Search your name..."
+                          value={teacherSearch}
+                          onChange={e => setTeacherSearch(e.target.value)}
+                        />
+                        {teacherSearch && (
+                          <button
+                            type="button"
+                            className="teacher-search-clear"
+                            onClick={() => setTeacherSearch('')}
+                            title="Clear search"
+                          >
+                            ✕
+                          </button>
                         )}
-                      </select>
-                    </label>
+                      </div>
+
+                      <div className="teacher-list-scroll">
+                        {loadingDirectory ? (
+                          <div style={{ padding: '14px 8px', textAlign: 'center', fontSize: 12, color: '#64748b' }}>
+                            Loading faculty...
+                          </div>
+                        ) : (() => {
+                          const q = teacherSearch.trim().toLowerCase()
+                          const filtered = q
+                            ? teachers.filter(t => t.teacher_name.toLowerCase().includes(q))
+                            : teachers
+                          if (filtered.length === 0) {
+                            return (
+                              <div style={{ padding: '14px 8px', textAlign: 'center', fontSize: 12, color: '#64748b' }}>
+                                No faculty matched &ldquo;{teacherSearch}&rdquo;
+                              </div>
+                            )
+                          }
+                          return filtered.map(t => {
+                            const isSelected = String(t.teacher_id) === String(selectedTeacherId)
+                            return (
+                              <button
+                                key={t.teacher_id}
+                                type="button"
+                                className={`teacher-item-btn ${isSelected ? 'selected' : ''}`}
+                                onClick={() => { setSelectedTeacherId(String(t.teacher_id)); setAuthError('') }}
+                              >
+                                <span className="teacher-item-avatar">{getInitials(t.teacher_name)}</span>
+                                <span className="teacher-item-name">{t.teacher_name}</span>
+                                {isSelected && (
+                                  <span style={{ color: '#7c3aed', fontSize: 13, fontWeight: 800 }}>✓</span>
+                                )}
+                              </button>
+                            )
+                          })
+                        })()}
+                      </div>
+                    </div>
+
                     <label style={{ fontSize: 11.5, fontWeight: 700, color: '#334155' }}>
                       Teacher Passcode
                       <input
@@ -980,7 +1175,6 @@ export default function LandingScreen({ onEnter }) {
                         placeholder="Enter 4-digit PIN"
                         value={pin}
                         onChange={e => { setPin(e.target.value); setAuthError('') }}
-                        autoFocus
                       />
                     </label>
                     <div style={{ fontSize: 11, color: '#64748b' }}>
