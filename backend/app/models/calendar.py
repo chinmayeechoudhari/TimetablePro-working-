@@ -44,32 +44,7 @@ class CalendarEvent(Base):
     preferred_replacement_period = Column(Integer, nullable=True)
     source = Column(String(200), nullable=False, default="manual")
     approval_status = Column(String(24), nullable=False, default="approved")
-    target_scope = Column(String(80), nullable=True, default="All Institution")
-    reserved_rooms = Column(String(160), nullable=True)
     notes = Column(Text, nullable=True)
     created_at = Column(DateTime(timezone=True), nullable=False, server_default=func.now())
 
     term = relationship("AcademicTerm", back_populates="events")
-
-
-class MakeUpSession(Base):
-    """An approved make-up/compensatory class session replacing a cancelled lecture."""
-    __tablename__ = "makeup_session"
-
-    session_id = Column(Integer, primary_key=True, index=True)
-    term_id = Column(Integer, ForeignKey("academic_term.term_id", ondelete="CASCADE"), nullable=False, index=True)
-    original_date = Column(Date, nullable=False)
-    makeup_date = Column(Date, nullable=False)
-    class_id = Column(Integer, ForeignKey("class.class_id", ondelete="CASCADE"), nullable=False)
-    subject_id = Column(Integer, ForeignKey("subject.subject_id", ondelete="CASCADE"), nullable=False)
-    teacher_id = Column(Integer, ForeignKey("teacher.teacher_id", ondelete="CASCADE"), nullable=False)
-    room_id = Column(Integer, ForeignKey("room.room_id", ondelete="SET NULL"), nullable=True)
-    slot_id = Column(Integer, ForeignKey("timeslot.slot_id", ondelete="SET NULL"), nullable=True)
-    period_number = Column(Integer, nullable=True)
-    reason = Column(String(200), nullable=True)
-    status = Column(String(24), nullable=False, default="approved")
-    notes = Column(Text, nullable=True)
-    created_at = Column(DateTime(timezone=True), nullable=False, server_default=func.now())
-
-    term = relationship("AcademicTerm")
-
