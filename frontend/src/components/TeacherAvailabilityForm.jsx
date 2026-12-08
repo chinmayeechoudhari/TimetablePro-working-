@@ -1,6 +1,7 @@
-import { useState, useEffect, useMemo } from 'react'
+import { useState, useEffect, useMemo, useRef } from 'react'
 import axios from 'axios'
 import { useRole } from '../context/RoleContext'
+import { invalidateCache } from '../lib/apiCache'
 
 import { API_BASE } from '../lib/config'
 const BASE = API_BASE
@@ -15,7 +16,19 @@ function formatShortDate(dateStr) {
   return new Date(`${dateStr}T12:00:00`).toLocaleDateString('en-GB', { day: 'numeric', month: 'short' })
 }
 
-function getFutureSemesterWeeks(startDateStr, endDateStr, todayKey) {
+function getDayCalendarStatus(dateStr, events) {
+  if (!dateStr || !Array.isArray(events)) return null
+  const matching = events.filter(ev => ev.start_date <= dateStr && ev.end_date >= dateStr)
+  const workingOverride = matching.find(ev => ev.event_type === 'working_day' || ev.is_working_day_override)
+  if (workingOverride) return null
+  const closure = matching.find(ev => ev.is_closure || ev.event_type === 'holiday' || ev.event_type === 'closure')
+  if (closure) return { type: 'holiday', title: closure.title }
+  const exam = matching.find(ev => ev.suppresses_lectures || ev.event_type === 'exam')
+  if (exam) return { type: 'exam', title: exam.title }
+  return null
+}
+
+function getSemesterWeeks(startDateStr, endDateStr, todayKey) {
   if (!startDateStr || !endDateStr) return []
   const start = new Date(`${startDateStr}T12:00:00`)
   const end = new Date(`${endDateStr}T12:00:00`)
@@ -32,16 +45,15 @@ function getFutureSemesterWeeks(startDateStr, endDateStr, todayKey) {
     sat.setDate(sat.getDate() + 5)
     const monKey = formatDateKey(mon)
     const satKey = formatDateKey(sat)
-    if (satKey >= todayKey) {
-      const fmt = (d) => d.toLocaleDateString('en-GB', { day: 'numeric', month: 'short' })
-      weeks.push({
-        weekNumber: idx,
-        mondayKey: monKey,
-        saturdayKey: satKey,
-        label: `Week ${idx}: ${fmt(mon)} – ${fmt(sat)}`,
-        isCurrent: todayKey >= monKey && todayKey <= satKey,
-      })
-    }
+    const fmt = (d) => d.toLocaleDateString('en-GB', { day: 'numeric', month: 'short' })
+    weeks.push({
+      weekNumber: idx,
+      mondayKey: monKey,
+      saturdayKey: satKey,
+      label: `Week ${idx}: ${fmt(mon)} – ${fmt(sat)}`,
+      isCurrent: todayKey >= monKey && todayKey <= satKey,
+      isPast: satKey < todayKey,
+    })
     cur.setDate(cur.getDate() + 7)
     idx++
   }
@@ -193,21 +205,28 @@ export default function TeacherAvailabilityForm() {
   const [error, setError] = useState('')
   const [pulsingSlot, setPulsingSlot] = useState(null)
   const [busyDay, setBusyDay] = useState(null)
+  const [regenerating, setRegenerating] = useState(false)
+  const hasInitializedWeekRef = useRef(false)
 
   const todayKey = useMemo(() => formatDateKey(new Date()), [])
 
-  const futureWeeks = useMemo(
-    () => getFutureSemesterWeeks(activeTerm?.start_date, activeTerm?.end_date, todayKey),
+  const semesterWeeks = useMemo(
+    () => getSemesterWeeks(activeTerm?.start_date, activeTerm?.end_date, todayKey),
     [activeTerm?.start_date, activeTerm?.end_date, todayKey]
   )
 
+  const currentWeekIdx = useMemo(
+    () => semesterWeeks.findIndex(w => w.isCurrent),
+    [semesterWeeks]
+  )
+
   useEffect(() => {
-    if (selectedWeekIdx >= futureWeeks.length && futureWeeks.length > 0) {
+    if (selectedWeekIdx >= semesterWeeks.length && semesterWeeks.length > 0) {
       setSelectedWeekIdx(0)
     }
-  }, [futureWeeks.length, selectedWeekIdx])
+  }, [semesterWeeks.length, selectedWeekIdx])
 
-  const currentSelectedWeek = futureWeeks[selectedWeekIdx] || null
+  const currentSelectedWeek = semesterWeeks[selectedWeekIdx] || null
 
   const weekDateMap = useMemo(() => {
     const map = {}
@@ -275,21 +294,27 @@ export default function TeacherAvailabilityForm() {
       setActiveTerm(term)
 
       let loadedSemester = false
+      let loadedSessions = []
+      let approvedEvents = []
       if (term?.term_id) {
         const [versRes, evRes] = await Promise.all([
-          axios.get(`${BASE}/semester/terms/${term.term_id}/versions`).catch(() => ({ data: [] })),
+          axios.get(`${BASE}/semester/terms/${term.term_id}/versions`, {
+            params: { include_sessions: false, include_active_sessions: true },
+          }).catch(() => ({ data: [] })),
           axios.get(`${BASE}/calendar/terms/${term.term_id}/events`).catch(() => ({ data: [] })),
         ])
-        setCalendarEvents((evRes.data || []).filter(e => e.approval_status === 'approved'))
+        approvedEvents = (evRes.data || []).filter(e => e.approval_status === 'approved')
+        setCalendarEvents(approvedEvents)
         const versions = versRes.data || []
         const publishedVer = versions.find(v => v.status === 'published')
         const chosen = isTeacher ? publishedVer : (publishedVer || versions[0])
         if (chosen) {
           loadedSemester = true
-          setTimetable((chosen.sessions || []).map(s => ({
+          loadedSessions = (chosen.sessions || []).map(s => ({
             ...s,
             session_date: s.date || s.session_date,
-          })))
+          }))
+          setTimetable(loadedSessions)
         } else if (isTeacher) {
           loadedSemester = true
           setTimetable([])
@@ -298,13 +323,28 @@ export default function TeacherAvailabilityForm() {
 
       setHasPublishedSemester(loadedSemester)
       if (!loadedSemester) {
+        loadedSessions = ttRes.data
         setTimetable(ttRes.data)
       }
 
-      if (isTeacher && session?.teacherId) {
-        setTeacherId(String(session.teacherId))
-      } else if (tRes.data.length > 0 && !teacherId) {
-        setTeacherId(String(tRes.data[0].teacher_id))
+      const resolvedTeacherId =
+        isTeacher && session?.teacherId
+          ? String(session.teacherId)
+          : !teacherId && tRes.data.length > 0
+            ? String(tRes.data[0].teacher_id)
+            : teacherId
+
+      if (resolvedTeacherId !== teacherId) {
+        setTeacherId(resolvedTeacherId)
+      }
+
+      if (!hasInitializedWeekRef.current && term?.start_date && term?.end_date) {
+        const allWeeks = getSemesterWeeks(term.start_date, term.end_date, todayKey)
+        if (allWeeks.length > 0) {
+          const curIdx = allWeeks.findIndex(w => w.isCurrent)
+          setSelectedWeekIdx(curIdx >= 0 ? curIdx : 0)
+        }
+        hasInitializedWeekRef.current = true
       }
     } catch {
       setError('Could not load data. Make sure the backend is running.')
@@ -322,15 +362,7 @@ export default function TeacherAvailabilityForm() {
   )
 
   function dayCalendarStatus(dateStr) {
-    if (!dateStr) return null
-    const matching = calendarEvents.filter(ev => ev.start_date <= dateStr && ev.end_date >= dateStr)
-    const workingOverride = matching.find(ev => ev.event_type === 'working_day' || ev.is_working_day_override)
-    if (workingOverride) return null
-    const closure = matching.find(ev => ev.is_closure || ev.event_type === 'holiday' || ev.event_type === 'closure')
-    if (closure) return { type: 'holiday', title: closure.title }
-    const exam = matching.find(ev => ev.suppresses_lectures || ev.event_type === 'exam')
-    if (exam) return { type: 'exam', title: exam.title }
-    return null
+    return getDayCalendarStatus(dateStr, calendarEvents)
   }
 
   // Week-scoped sessions for selected teacher (from published semester timetable if available, else legacy)
@@ -341,7 +373,7 @@ export default function TeacherAvailabilityForm() {
     if (!tid) return []
     return timetable.filter(e => {
       if (e.teacher_id !== tid) return false
-      if (e.session_status === 'cancelled') return false
+      if ((e.status || e.session_status) === 'cancelled') return false
       if (hasPublishedSemester && weekDatesSet.size > 0) {
         if (!weekDatesSet.has(e.session_date)) return false
         if (dayCalendarStatus(e.session_date)) return false
@@ -360,9 +392,12 @@ export default function TeacherAvailabilityForm() {
   )
   const unavailableSlotIds = new Set(teacherRules.map(r => r.slot_id))
 
-  // Date-specific unavailability rules for selected teacher (future dates)
+  // Date-specific unavailability rules for selected teacher within the active semester
   const teacherDateRules = dateRecords.filter(
-    r => r.teacher_id === parseInt(teacherId) && !r.is_available && r.date >= todayKey
+    r =>
+      r.teacher_id === parseInt(teacherId) &&
+      !r.is_available &&
+      (!activeTerm?.start_date || !activeTerm?.end_date || (r.date >= activeTerm.start_date && r.date <= activeTerm.end_date))
   )
   const dateUnavailableKeys = new Set(teacherDateRules.map(r => `${r.date}|${r.slot_id}`))
 
@@ -371,7 +406,42 @@ export default function TeacherAvailabilityForm() {
     setTimeout(() => setPulsingSlot(current => (current === slotId ? null : current)), 380)
   }
 
+  async function autoRegenerateTimetable(actionSummary, includeWeekly = false) {
+    if (!activeTerm?.term_id) {
+      await fetchAll()
+      setMessage(actionSummary)
+      return
+    }
+    setRegenerating(true)
+    try {
+      const optRes = await axios.post(`${BASE}/semester/terms/${activeTerm.term_id}/optimize`, {
+        created_by: isTeacher ? (session?.teacherName || 'teacher') : 'admin',
+        notes: `${getTeacherName(teacherId)}: ${actionSummary}`,
+        max_time_seconds: 60.0,
+        auto_publish: true,
+      })
+      if (includeWeekly) {
+        axios.post(`${BASE}/generate`).catch(() => {})
+      }
+      invalidateCache()
+      await fetchAll()
+      const verNum = optRes.data?.version_number
+      const movedCount = optRes.data?.calendar_reschedule_report?.teacher_unavail_replaced ?? 0
+      const isPublished = optRes.data?.version_status === 'published'
+      const verTag = verNum ? ` (v${verNum}${isPublished ? ' published' : ' draft'})` : ''
+      const movedTag = movedCount > 0 ? ` — ${movedCount} class${movedCount === 1 ? '' : 'es'} auto-rescheduled` : ''
+      setMessage(`${actionSummary} — New timetable generated${verTag}${movedTag}.`)
+    } catch (err) {
+      await fetchAll()
+      const detail = err.response?.data?.detail
+      setError(typeof detail === 'string' ? `Saved availability, but auto-generation failed: ${detail}` : 'Saved availability, but auto-generation encountered an error.')
+    } finally {
+      setRegenerating(false)
+    }
+  }
+
   async function markUnavailable(slotId, dateStr) {
+    if (regenerating) return
     setMessage(''); setError('')
     triggerPulse(slotId)
 
@@ -383,8 +453,7 @@ export default function TeacherAvailabilityForm() {
           slot_id: slotId,
           is_available: false,
         })
-        setMessage(`Marked unavailable on ${formatShortDate(dateStr)}`)
-        fetchAll()
+        await autoRegenerateTimetable(`Marked unavailable on ${formatShortDate(dateStr)}`, false)
       } catch (err) {
         setError(err.response?.data?.detail || 'Error setting date availability')
       }
@@ -407,32 +476,32 @@ export default function TeacherAvailabilityForm() {
           is_available: false
         })
       }
-      setMessage('Marked unavailable (weekly recurring rule)')
-      fetchAll()
+      await autoRegenerateTimetable('Marked unavailable (weekly recurring rule)', true)
     } catch (err) {
       setError(err.response?.data?.detail || 'Error setting availability')
     }
   }
 
   async function removeRule(slotId, dateStr, isDateRule) {
+    if (regenerating) return
     setMessage(''); setError('')
     triggerPulse(slotId)
 
     try {
       if (isDateRule && dateStr) {
         await axios.delete(`${BASE}/teacher-availabilities/dates/${teacherId}/${dateStr}/${slotId}`)
-        setMessage(`Removed rule for ${formatShortDate(dateStr)}`)
+        await autoRegenerateTimetable(`Removed rule for ${formatShortDate(dateStr)}`, false)
       } else {
         await axios.delete(`${BASE}/teacher-availabilities/${teacherId}/${slotId}`)
-        setMessage('Weekly unavailability rule removed')
+        await autoRegenerateTimetable('Weekly unavailability rule removed', true)
       }
-      fetchAll()
     } catch (err) {
       setError(err.response?.data?.detail || 'Error removing rule')
     }
   }
 
   async function toggleDayUnavailable(day, dateStr) {
+    if (regenerating) return
     setMessage(''); setError('')
 
     const daySlots = sortedSlots.filter(s => s.day === day)
@@ -446,6 +515,7 @@ export default function TeacherAvailabilityForm() {
     setBusyDay(day)
 
     try {
+      let summaryMsg = ''
       if (useDateMode) {
         if (allUnavailable) {
           await Promise.all(
@@ -453,7 +523,7 @@ export default function TeacherAvailabilityForm() {
               axios.delete(`${BASE}/teacher-availabilities/dates/${teacherId}/${dateStr}/${s.slot_id}`).catch(() => {})
             )
           )
-          setMessage(`${day} (${formatShortDate(dateStr)}) marked fully available`)
+          summaryMsg = `${day} (${formatShortDate(dateStr)}) marked available`
         } else {
           await Promise.all(
             daySlots.map(s => {
@@ -466,7 +536,7 @@ export default function TeacherAvailabilityForm() {
               })
             })
           )
-          setMessage(`${day} (${formatShortDate(dateStr)}) marked fully unavailable`)
+          summaryMsg = `${day} (${formatShortDate(dateStr)}) marked unavailable`
         }
       } else if (allUnavailable) {
         await Promise.all(
@@ -474,7 +544,7 @@ export default function TeacherAvailabilityForm() {
             axios.delete(`${BASE}/teacher-availabilities/${teacherId}/${s.slot_id}`)
           )
         )
-        setMessage(`${day} marked fully available`)
+        summaryMsg = `${day} marked available`
       } else {
         await Promise.all(
           daySlots.map(s => {
@@ -498,10 +568,10 @@ export default function TeacherAvailabilityForm() {
             })
           })
         )
-        setMessage(`${day} marked fully unavailable`)
+        summaryMsg = `${day} marked unavailable`
       }
 
-      await fetchAll()
+      await autoRegenerateTimetable(summaryMsg, !useDateMode)
     } catch (err) {
       setError(err.response?.data?.detail || 'Error updating day availability')
     } finally {
@@ -574,8 +644,8 @@ export default function TeacherAvailabilityForm() {
           whenever this teacher has active unavailability rules.
       ========================================================= */}
 
-      {hasTeacher && totalRuleCount > 0 && (
-        <div className={`regen-banner ${conflictCount > 0 ? 'regen-urgent' : ''}`}>
+      {hasTeacher && (regenerating || conflictCount > 0) && (
+        <div className={`regen-banner ${conflictCount > 0 && !regenerating ? 'regen-urgent' : ''}`}>
           <div className="regen-icon">
             <span className="regen-icon-halo" />
             <Icon name="bolt" size={19} />
@@ -583,14 +653,16 @@ export default function TeacherAvailabilityForm() {
 
           <div className="regen-text">
             <strong>
-              {conflictCount > 0
-                ? `${conflictCount} conflict${conflictCount !== 1 ? 's' : ''} need attention`
-                : 'Regenerate the timetable to apply these changes'}
+              {regenerating
+                ? 'Auto-generating & publishing new timetable…'
+                : `${conflictCount} conflict${conflictCount !== 1 ? 's' : ''} need attention`}
             </strong>
             <span>
-              {isTeacher
-                ? 'Your availability changes are saved directly for the next administrator solver run.'
-                : <>Go to <strong>Generate</strong> and re-run the solver — it will automatically assign a replacement teacher for any conflicting slots.</>}
+              {regenerating
+                ? 'Rescheduling affected lectures into conflict-free slots across the week.'
+                : isTeacher
+                  ? 'Your availability changes are saved directly.'
+                  : <>Go to <strong>Generate</strong> to re-run the full solver if unresolved conflicts remain.</>}
             </span>
           </div>
         </div>
@@ -750,13 +822,13 @@ export default function TeacherAvailabilityForm() {
 
 
       {/* =========================================================
-          FUTURE WEEKS NAVIGATOR (Current Week -> End of Semester)
+          SEMESTER WEEKS NAVIGATOR (Week 1 -> End of Semester)
       ========================================================= */}
 
-      {futureWeeks.length > 0 && (
+      {semesterWeeks.length > 0 && (
         <section className="week-nav-bar">
           <div className="week-nav-left">
-            <span className="week-nav-eyebrow">PLANNING WEEK (UPCOMING)</span>
+            <span className="week-nav-eyebrow">PLANNING WEEK</span>
             <div className="week-nav-controls">
               <button
                 type="button"
@@ -771,7 +843,7 @@ export default function TeacherAvailabilityForm() {
                 value={selectedWeekIdx}
                 onChange={e => setSelectedWeekIdx(Number(e.target.value))}
               >
-                {futureWeeks.map((w, idx) => (
+                {semesterWeeks.map((w, idx) => (
                   <option key={w.mondayKey} value={idx}>
                     {w.label}{w.isCurrent ? ' • (Current Week)' : ''}
                   </option>
@@ -780,16 +852,16 @@ export default function TeacherAvailabilityForm() {
               <button
                 type="button"
                 className="week-nav-btn"
-                disabled={selectedWeekIdx >= futureWeeks.length - 1}
-                onClick={() => setSelectedWeekIdx(i => Math.min(futureWeeks.length - 1, i + 1))}
+                disabled={selectedWeekIdx >= semesterWeeks.length - 1}
+                onClick={() => setSelectedWeekIdx(i => Math.min(semesterWeeks.length - 1, i + 1))}
               >
                 Next ›
               </button>
-              {selectedWeekIdx !== 0 && (
+              {currentWeekIdx >= 0 && selectedWeekIdx !== currentWeekIdx && (
                 <button
                   type="button"
                   className="week-jump-btn"
-                  onClick={() => setSelectedWeekIdx(0)}
+                  onClick={() => setSelectedWeekIdx(currentWeekIdx)}
                 >
                   Jump to Current Week
                 </button>
@@ -891,7 +963,7 @@ export default function TeacherAvailabilityForm() {
                 : daySlots.every(s => unavailableSlotIds.has(s.slot_id))
 
               return (
-                <div key={day} className={`picker-day-block ${isPastDay && isDateMode ? 'picker-day-past' : ''}`}>
+                <div key={day} className="picker-day-block">
                   <div className="picker-day-header">
                     <div className="picker-day-title" style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
                       <span>{day}</span>
@@ -913,7 +985,7 @@ export default function TeacherAvailabilityForm() {
                       type="button"
                       className={`day-toggle ${dayFullyOff ? 'day-toggle-active' : ''}`}
                       onClick={() => toggleDayUnavailable(day, dateStr)}
-                      disabled={busyDay === day || (isPastDay && isDateMode)}
+                      disabled={busyDay === day || regenerating}
                     >
                       <Icon name={dayFullyOff ? 'calendarCheck' : 'calendarOff'} size={13} />
                       {busyDay === day
@@ -931,7 +1003,7 @@ export default function TeacherAvailabilityForm() {
                       const isDateUnavail = Boolean(dateStr && dateUnavailableKeys.has(`${dateStr}|${s.slot_id}`))
                       const isUnavailable = isRecurringUnavail || isDateUnavail
                       const isConflict = isAssigned && isUnavailable
-                      const slotDisabled = isPastDay && isDateMode
+                      const slotDisabled = regenerating
 
                       return (
                         <button
@@ -939,15 +1011,13 @@ export default function TeacherAvailabilityForm() {
                           type="button"
                           disabled={slotDisabled}
                           title={
-                            slotDisabled
-                              ? 'Past dates cannot be modified'
-                              : isDateUnavail
-                                ? `Unavailable on ${formatShortDate(dateStr)} — click to remove`
-                                : isRecurringUnavail
-                                  ? 'Weekly recurring rule — click to remove'
-                                  : isAssigned
-                                    ? 'Lecture assigned — click to mark unavailable'
-                                    : 'Click to mark unavailable'
+                            isDateUnavail
+                              ? `Unavailable on ${formatShortDate(dateStr)} — click to remove`
+                              : isRecurringUnavail
+                                ? 'Weekly recurring rule — click to remove'
+                                : isAssigned
+                                  ? 'Lecture assigned — click to mark unavailable'
+                                  : 'Click to mark unavailable'
                           }
                           className={[
                             'period-toggle',
@@ -1027,12 +1097,20 @@ export default function TeacherAvailabilityForm() {
                 <Icon name="book" size={26} />
               </div>
               <h3>
-                {hasTeacher ? 'No lectures assigned yet' : 'No teacher selected'}
+                {!hasTeacher
+                  ? 'No teacher selected'
+                  : Object.values(weekDateMap).some(Boolean) &&
+                    Object.values(weekDateMap).every(d => !d || dayCalendarStatus(d))
+                    ? 'No regular lectures this week'
+                    : 'No lectures assigned in this week'}
               </h3>
               <p>
-                {hasTeacher
-                  ? 'Generate a timetable first to see lectures assigned to this teacher.'
-                  : 'Choose a teacher from the selector above to get started.'}
+                {!hasTeacher
+                  ? 'Choose a teacher from the selector above to get started.'
+                  : Object.values(weekDateMap).some(Boolean) &&
+                    Object.values(weekDateMap).every(d => !d || dayCalendarStatus(d))
+                    ? 'Regular classes are suppressed for exams or holidays during this week — pick a teaching week above.'
+                    : 'No classes are scheduled for this teacher in the selected week.'}
               </p>
             </div>
           ) : (
