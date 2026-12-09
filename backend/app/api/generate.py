@@ -119,8 +119,12 @@ async def generate_timetable(
     return {"task_id": task_id, "status": "running"}
 
 
+def _noop_db():
+    return None
+
+
 @router.get("/generate/{task_id}")
-async def get_generate_status(task_id: str, db: Session = Depends(get_db)):
+async def get_generate_status(task_id: str, db=Depends(_noop_db)):
     task = TASKS.get(task_id)
     if task is None:
         return {"status": "error", "message": "Task not found"}
@@ -128,12 +132,12 @@ async def get_generate_status(task_id: str, db: Session = Depends(get_db)):
 
 
 @router.get("/generate/status/{task_id}")
-async def get_generate_status_compat(task_id: str, db: Session = Depends(get_db)):
-    return await get_generate_status(task_id, db)
+async def get_generate_status_compat(task_id: str, db=Depends(_noop_db)):
+    return await get_generate_status(task_id, db=db)
 
 
 @router.get("/validate")
-async def validate_generate(db: Session = Depends(get_db)):
+def validate_generate(db: Session = Depends(get_db)):
     """Run the real timetable preflight checks used by the Generate page."""
     report = run_preflight_checks(db)
     saved_issues, saved_passed = _saved_constraint_issues(db)
@@ -157,7 +161,7 @@ async def validate_generate(db: Session = Depends(get_db)):
 
 
 @router.get("/timetable")
-async def get_timetable(db: Session = Depends(get_db)):
+def get_timetable(db: Session = Depends(get_db)):
     """Return legacy weekly rows for the active semester only.
 
     The date-aware semester version remains authoritative when one exists;

@@ -299,3 +299,31 @@ def test_unknown_period_is_rejected(db):
 
     with pytest.raises(EntityResolutionError):
         validate_constraint(db, constraint)
+
+
+def test_same_subject_across_multiple_divisions_is_allowed():
+    fake_db = FakeDB(
+        subjects=[
+            FakeSubject(7, "DBMS"),
+            FakeSubject(8, "DBMS"),
+            FakeSubject(9, "DBMS"),
+        ],
+        slots=[FakeSlot(1, "Monday", 1)],
+    )
+    constraint = GeneratedConstraint.model_validate({
+        "constraint_type": "hard",
+        "expression": {
+            "kind": "forbid",
+            "filter": {
+                "kind": "and",
+                "conditions": [
+                    {"kind": "atomic", "field": "subject", "operator": "eq", "value": "DBMS"},
+                    {"kind": "atomic", "field": "period", "operator": "eq", "value": 1},
+                ],
+            },
+        },
+        "explanation": "DBMS may not be scheduled during the first period.",
+        "assumptions": [],
+    })
+
+    assert validate_constraint(fake_db, constraint) is True

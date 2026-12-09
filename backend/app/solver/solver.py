@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import os
 
 from ortools.sat.python import cp_model
 from sqlalchemy.orm import Session
@@ -30,12 +31,41 @@ from app.constraints.validator import validate_constraint
 from app.models.models import Constraint
 
 
+class _CachedQuery:
+    def __init__(self, real_query, model, cache: dict):
+        self._real_query = real_query
+        self._model = model
+        self._cache = cache
+
+    def all(self):
+        if self._model not in self._cache:
+            self._cache[self._model] = self._real_query.all()
+        return self._cache[self._model]
+
+    def __getattr__(self, name):
+        return getattr(self._real_query, name)
+
+
+class _CachedReadDB:
+    """In-memory query cache for read-heavy validation/resolution during one solve."""
+
+    def __init__(self, db: Session):
+        self._db = db
+        self._all_cache: dict = {}
+
+    def query(self, model):
+        return _CachedQuery(self._db.query(model), model, self._all_cache)
+
+    def __getattr__(self, name):
+        return getattr(self._db, name)
+
+
 def _load_saved_constraints(db: Session) -> list[GeneratedConstraint]:
     """Load and validate all saved constraints for this generation run."""
 
     # Unit tests use lightweight Mock database objects. Saved-constraint
     # loading is meaningful only for a real SQLAlchemy session.
-    if not isinstance(db, Session):
+    if not isinstance(db, (Session, _CachedReadDB)):
         return []
 
     rows = db.query(Constraint).order_by(Constraint.constraint_id.asc()).all()
@@ -81,7 +111,9 @@ def build_and_solve(
         CP-SAT compilation
     """
 
+    solver_db = _CachedReadDB(db) if isinstance(db, Session) else db
     data = load_solver_data(db)
+    data["db"] = solver_db
     model = cp_model.CpModel()
 
     # ============================================================
@@ -89,14 +121,26 @@ def build_and_solve(
     # ============================================================
 
     assign = {}
+    lab_subjects = data["lab_subjects"]
+    lab_rooms = data["lab_rooms"]
+    unavailable_pairs = data["unavailable_pairs"]
+    room_ids = data["room_ids"]
+    non_lab_rooms = [r_id for r_id in room_ids if r_id not in lab_rooms]
+    lab_room_list = [r_id for r_id in room_ids if r_id in lab_rooms]
+    subject_teachers = {}
+    for t_id in data["teacher_ids"]:
+        for s_id in data["teacher_subjects"].get(t_id, []):
+            subject_teachers.setdefault(s_id, []).append(t_id)
 
     for s_id, c_id in data["subject_map"].items():
-        for t_id in data["teacher_ids"]:
-            if s_id not in data["teacher_subjects"].get(t_id, []):
-                continue
-
+        candidate_rooms = lab_room_list if s_id in lab_subjects else non_lab_rooms
+        if not candidate_rooms:
+            continue
+        for t_id in subject_teachers.get(s_id, ()):
             for sl_id in data["slot_ids"]:
-                for r_id in data["room_ids"]:
+                if (t_id, sl_id) in unavailable_pairs:
+                    continue
+                for r_id in candidate_rooms:
                     assign[(c_id, s_id, t_id, sl_id, r_id)] = model.NewBoolVar(
                         f"a_c{c_id}_s{s_id}_t{t_id}_sl{sl_id}_r{r_id}"
                     )
@@ -187,7 +231,7 @@ def build_and_solve(
     constraint_service = ConstraintService()
     generated_constraints = []
 
-    for constraint in _load_saved_constraints(db):
+    for constraint in _load_saved_constraints(solver_db):
         dynamic_penalties = constraint_service.compile(
             model=model,
             assign=assign,
@@ -204,7 +248,7 @@ def build_and_solve(
     for user_text in user_constraints or []:
         constraint, dynamic_penalties = (
             constraint_service.generate_validate_and_compile(
-                db=db,
+                db=solver_db,
                 model=model,
                 assign=assign,
                 data=data,
@@ -220,7 +264,7 @@ def build_and_solve(
     # ============================================================
 
     if penalties:
-        model.Minimize(sum(penalties))
+        model.Minimize(cp_model.LinearExpr.Sum(penalties))
 
     # ============================================================
     # SOLVE
@@ -228,6 +272,7 @@ def build_and_solve(
 
     solver = cp_model.CpSolver()
     solver.parameters.max_time_in_seconds = 60.0
+    solver.parameters.num_search_workers = min(8, os.cpu_count() or 4)
 
     status = solver.Solve(model)
 

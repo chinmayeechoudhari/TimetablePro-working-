@@ -196,6 +196,31 @@ def _apply_replacement(db: Session, original: ScheduledSession, term: AcademicTe
     return replacement
 
 
+def _serialize_session_row(row):
+    session_date_iso = row[2].isoformat()
+    return {
+        "session_id": row[0],
+        "version_id": row[1],
+        "date": session_date_iso,
+        "session_date": session_date_iso,
+        "weekday": row[3],
+        "period_number": row[4],
+        "slot_id": row[5],
+        "class_id": row[6],
+        "subject_id": row[7],
+        "teacher_id": row[8],
+        "room_id": row[9],
+        "status": row[10],
+        "is_locked": row[11],
+        "lock_reason": row[12],
+        "closure_conflict": row[13],
+        "source_event_id": row[14],
+        "original_session_id": row[15],
+        "replacement_approved": row[16],
+        "outcome_note": row[17],
+    }
+
+
 def _serialize_session(item):
     return {
         "session_id": item.session_id,
@@ -276,20 +301,42 @@ def list_versions(
 
         active_vid = None
         if include_active_sessions and rows:
-            with_makeups = next((r for r in rows if counts_map.get(r.version_id, (0, 0))[1] > 0), None)
             published_ver = next((r for r in rows if r.status == "published"), None)
-            chosen = with_makeups or published_ver or rows[0]
+            if published_only:
+                chosen = published_ver or rows[0]
+            else:
+                latest_active = next((r for r in rows if r.status in {"draft", "published"}), None)
+                chosen = latest_active or published_ver or rows[0]
             active_vid = chosen.version_id
 
         active_sessions = []
         if active_vid is not None:
-            active_sessions = [
-                _serialize_session(s)
-                for s in db.query(ScheduledSession)
+            session_rows = (
+                db.query(
+                    ScheduledSession.session_id,
+                    ScheduledSession.version_id,
+                    ScheduledSession.session_date,
+                    ScheduledSession.weekday,
+                    ScheduledSession.period_number,
+                    ScheduledSession.slot_id,
+                    ScheduledSession.class_id,
+                    ScheduledSession.subject_id,
+                    ScheduledSession.teacher_id,
+                    ScheduledSession.room_id,
+                    ScheduledSession.session_status,
+                    ScheduledSession.is_locked,
+                    ScheduledSession.lock_reason,
+                    ScheduledSession.closure_conflict,
+                    ScheduledSession.source_event_id,
+                    ScheduledSession.original_session_id,
+                    ScheduledSession.replacement_approved,
+                    ScheduledSession.outcome_note,
+                )
                 .filter(ScheduledSession.version_id == active_vid)
                 .order_by(ScheduledSession.session_date, ScheduledSession.period_number, ScheduledSession.class_id)
                 .all()
-            ]
+            )
+            active_sessions = [_serialize_session_row(r) for r in session_rows]
 
         out = []
         for row in rows:

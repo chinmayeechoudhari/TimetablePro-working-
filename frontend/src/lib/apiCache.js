@@ -31,7 +31,7 @@ export async function apiGet(url, options = {}) {
   }
 
   // 3. Initiate the network request
-  const promise = axios.get(url, axiosConfig)
+  const promise = axios.get(url, { ...axiosConfig, skipCache: forceRefresh })
     .then((res) => {
       cache.set(url, {
         data: res.data,

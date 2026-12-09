@@ -92,6 +92,146 @@ function Icon({ name, size = 20, stroke = 1.9 }) {
   return <svg {...common}>{paths[name]}</svg>
 }
 
+function parseChecklistItem(msg, kind) {
+  const savedValidMatch = msg.match(/^Saved constraint (\d+) is valid/i)
+  if (savedValidMatch) {
+    return {
+      isSavedConstraintValid: true,
+      constraintId: savedValidMatch[1],
+      title: `Constraint #${savedValidMatch[1]}`,
+      detail: 'Validated and ready to apply.',
+      category: 'Constraints',
+      route: '/constraints',
+      routeLabel: 'Manage',
+    }
+  }
+
+  const savedInvalidMatch = msg.match(/^Saved constraint (\d+) is invalid:/i)
+  if (savedInvalidMatch) {
+    const cid = savedInvalidMatch[1]
+    const isEnvelopeError =
+      msg.includes('Extra inputs are not permitted') || msg.includes('Field required')
+    return {
+      title: `Saved Constraint #${cid}`,
+      detail: isEnvelopeError
+        ? `Constraint #${cid} has a scope/schema mismatch for weekly generation. Remove or recreate it in Constraints.`
+        : msg,
+      rawDetail: isEnvelopeError ? msg : null,
+      category: 'Constraints',
+      route: '/constraints',
+      routeLabel: 'Fix in Constraints',
+    }
+  }
+
+  if (msg.startsWith('Academic structure OK:')) {
+    return {
+      title: 'Academic Structure',
+      detail: msg.replace(/^Academic structure OK:\s*/i, ''),
+      category: 'Structure',
+    }
+  }
+  if (msg.includes('No academic structure')) {
+    return {
+      title: 'Academic Structure',
+      detail: msg,
+      category: 'Structure',
+      route: '/academic-structure',
+      routeLabel: 'Configure',
+    }
+  }
+  if (msg.includes('configured subject') || msg.includes('Missing subject copies')) {
+    return {
+      title: 'Division Curriculum',
+      detail: msg,
+      category: 'Subjects',
+      route: '/subjects',
+      routeLabel: 'Open Subjects',
+    }
+  }
+  if (msg.includes('teaching assignment') || msg.includes('teacher assignment')) {
+    return {
+      title: 'Division Faculty Coverage',
+      detail: msg,
+      category: 'Faculty',
+      route: '/faculty-assignments',
+      routeLabel: 'Assign Faculty',
+    }
+  }
+  if (msg.startsWith('Slot capacity OK:') || msg.includes('timeslots')) {
+    return {
+      title: 'Weekly Slot Capacity',
+      detail: msg.replace(/^Slot capacity OK:\s*/i, ''),
+      category: 'Schedule Grid',
+      route: '/timeslots',
+      routeLabel: 'View Slots',
+    }
+  }
+  if (
+    msg.includes('subjects have at least one teacher') ||
+    msg.includes('subjects have no teacher')
+  ) {
+    return {
+      title: 'Subject-Faculty Mapping',
+      detail: msg,
+      category: 'Faculty',
+      route: '/faculty-assignments',
+      routeLabel: 'Fix Assignments',
+    }
+  }
+  if (msg.startsWith('Lab matching OK:') || msg.includes('lab room')) {
+    return {
+      title: 'Lab Room Capacity',
+      detail: msg.replace(/^Lab matching OK:\s*/i, ''),
+      category: 'Infrastructure',
+      route: '/rooms',
+      routeLabel: 'View Rooms',
+    }
+  }
+  if (
+    msg.includes('teachers have at least one subject') ||
+    msg.includes('teachers have no subjects')
+  ) {
+    return {
+      title: 'Faculty Workload Allocation',
+      detail: msg,
+      category: 'Faculty',
+      route: '/faculty-assignments',
+      routeLabel: 'Assign Subjects',
+    }
+  }
+  if (msg.includes('No rooms found')) {
+    return {
+      title: 'Classrooms & Labs',
+      detail: msg,
+      category: 'Infrastructure',
+      route: '/rooms',
+      routeLabel: 'Add Rooms',
+    }
+  }
+  if (msg.includes('No subjects found')) {
+    return {
+      title: 'Curriculum Subjects',
+      detail: msg,
+      category: 'Subjects',
+      route: '/subjects',
+      routeLabel: 'Add Subjects',
+    }
+  }
+  if (msg.includes('No saved user constraints')) {
+    return {
+      title: 'Saved Constraints',
+      detail: msg,
+      category: 'Constraints',
+    }
+  }
+
+  return {
+    title: kind === 'issue' ? 'Blocking Issue' : kind === 'warning' ? 'Advisory Notice' : 'Preflight Check',
+    detail: msg,
+    category: 'System',
+  }
+}
+
 export default function GenerateTimetable() {
   const [taskId, setTaskId]             = useState(null)
   const [status, setStatus]             = useState(null)
@@ -177,8 +317,12 @@ export default function GenerateTimetable() {
 
       let draftRes
       if (hasClosures) {
-        // Run full date-aware CP-SAT makeup optimizer to reschedule displaced holiday sessions
-        draftRes = await axios.post(`${BASE}/semester/terms/${activeTerm.term_id}/optimize`, null, { timeout: 180000 })
+        // Run full date-aware CP-SAT makeup optimizer expanding from the freshly solved weekly template
+        draftRes = await axios.post(
+          `${BASE}/semester/terms/${activeTerm.term_id}/optimize`,
+          { rebuild_from_weekly: true, include_sessions: false },
+          { timeout: 180000 }
+        )
       } else {
         draftRes = await axios.post(`${BASE}/semester/terms/${activeTerm.term_id}/versions/draft`, null, {
           params: { notes: 'Auto-created after solver re-run' }
@@ -225,7 +369,7 @@ export default function GenerateTimetable() {
 
   useEffect(() => {
     if (!taskId) return
-    intervalRef.current = setInterval(() => pollStatus(taskId), 3000)
+    intervalRef.current = setInterval(() => pollStatus(taskId), 800)
     return () => {
       clearInterval(intervalRef.current)
       clearInterval(timerRef.current)
@@ -239,13 +383,27 @@ export default function GenerateTimetable() {
   // Generate button is disabled while generating OR if validation has issues
   const canGenerate  = !isGenerating && (validation?.ready !== false)
 
-  const checklistRows = validation
-    ? [
-        ...validation.issues.map(msg => ({ msg, kind: 'issue' })),
-        ...validation.warnings.map(msg => ({ msg, kind: 'warning' })),
-        ...validation.passed.map(msg => ({ msg, kind: 'passed' })),
-      ]
-    : []
+  const parsedIssues = (validation?.issues || []).map(msg => ({
+    kind: 'issue',
+    msg,
+    ...parseChecklistItem(msg, 'issue'),
+  }))
+  const parsedWarnings = (validation?.warnings || []).map(msg => ({
+    kind: 'warning',
+    msg,
+    ...parseChecklistItem(msg, 'warning'),
+  }))
+  const parsedPassed = (validation?.passed || []).map(msg => ({
+    kind: 'passed',
+    msg,
+    ...parseChecklistItem(msg, 'passed'),
+  }))
+
+  const validSavedConstraints = parsedPassed.filter(item => item.isSavedConstraintValid)
+  const corePassedChecks = parsedPassed.filter(item => !item.isSavedConstraintValid)
+  const alertChecks = [...parsedIssues, ...parsedWarnings]
+  const totalCheckCount =
+    parsedIssues.length + parsedWarnings.length + parsedPassed.length
 
   return (
     <div className="generate-page">
@@ -346,52 +504,191 @@ export default function GenerateTimetable() {
 
                 <div>
                   <h2>Pre-Generation Checklist</h2>
-                  <p>Resolve any blocking issues below, then run the solver.</p>
+                  <p>System readiness checks verified before running the CP-SAT solver.</p>
                 </div>
               </div>
             </div>
 
-            <button
-              type="button"
-              className="refresh-button"
-              onClick={runValidation}
-              disabled={validating}
-            >
-              <Icon name="refresh" size={14} />
-              {validating ? 'Checking…' : 'Refresh'}
-            </button>
+            <div className="checklist-header-actions">
+              {validation && (
+                <div className="checklist-kpi-strip" aria-label="Check counts">
+                  <span className="kpi-pill kpi-pass">
+                    <span className="kpi-dot" />
+                    {parsedPassed.length} Passed
+                  </span>
+                  {parsedWarnings.length > 0 && (
+                    <span className="kpi-pill kpi-warn">
+                      <span className="kpi-dot" />
+                      {parsedWarnings.length} Warning{parsedWarnings.length > 1 ? 's' : ''}
+                    </span>
+                  )}
+                  {parsedIssues.length > 0 && (
+                    <span className="kpi-pill kpi-issue">
+                      <span className="kpi-dot" />
+                      {parsedIssues.length} Blocking
+                    </span>
+                  )}
+                </div>
+              )}
+
+              <button
+                type="button"
+                className="refresh-button"
+                onClick={runValidation}
+                disabled={validating}
+              >
+                <Icon name="refresh" size={14} />
+                {validating ? 'Checking…' : 'Refresh'}
+              </button>
+            </div>
           </div>
 
           {validating && !validation && (
             <div className="checklist-loading">
               <span className="checklist-loading-spinner" />
-              Running checks...
+              Running preflight checks...
             </div>
           )}
 
           {validation && (
-            <>
+            <div className="checklist-body">
               <div className={`checklist-summary ${validation.ready ? 'summary-ready' : 'summary-blocked'}`}>
-                <Icon name={validation.ready ? 'checkCircle' : 'xCircle'} size={20} />
-                <span>{validation.summary}</span>
+                <div className="checklist-summary-left">
+                  <div className="summary-icon-badge">
+                    <Icon name={validation.ready ? 'checkCircle' : 'xCircle'} size={18} />
+                  </div>
+                  <div>
+                    <div className="summary-tag">
+                      {validation.ready ? 'PREFLIGHT PASSED · READY TO SOLVE' : 'ACTION REQUIRED · SOLVER BLOCKED'}
+                    </div>
+                    <div className="summary-title">{validation.summary}</div>
+                  </div>
+                </div>
+
+                <div className="summary-fraction">
+                  <strong>{parsedPassed.length}</strong>
+                  <span>/ {totalCheckCount} checks verified</span>
+                </div>
               </div>
 
-              <div className="checklist-rows">
-                {checklistRows.map((row, i) => (
+              <div className="checklist-grid">
+                {alertChecks.map((item, i) => (
                   <div
-                    key={i}
-                    className={`checklist-row row-${row.kind}`}
-                    style={{ animationDelay: `${i * 45}ms` }}
+                    key={`alert-${i}`}
+                    className={`check-card check-card-span check-card-${item.kind}`}
+                    style={{ animationDelay: `${i * 25}ms` }}
                   >
-                    <Icon
-                      name={row.kind === 'issue' ? 'xCircle' : row.kind === 'warning' ? 'alertTriangle' : 'check'}
-                      size={16}
-                    />
-                    <span>{row.msg}</span>
+                    <div className={`check-badge check-badge-${item.kind}`}>
+                      <Icon name={item.kind === 'issue' ? 'xCircle' : 'alertTriangle'} size={16} />
+                    </div>
+
+                    <div className="check-card-main">
+                      <div className="check-card-top">
+                        <span className="check-category">{item.category}</span>
+                        <span className={`check-status-pill pill-${item.kind}`}>
+                          {item.kind === 'issue' ? 'Blocking' : 'Warning'}
+                        </span>
+                      </div>
+                      <div className="check-title">{item.title}</div>
+                      <div className="check-detail">{item.detail}</div>
+
+                      {item.rawDetail && (
+                        <details className="check-raw-details">
+                          <summary>Technical validation details</summary>
+                          <pre>{item.rawDetail}</pre>
+                        </details>
+                      )}
+                    </div>
+
+                    {item.route && (
+                      <button
+                        type="button"
+                        className="check-fix-button"
+                        onClick={() => navigate(item.route)}
+                      >
+                        {item.routeLabel || 'Fix'}
+                        <Icon name="arrowRight" size={13} />
+                      </button>
+                    )}
                   </div>
                 ))}
+
+                {corePassedChecks.map((item, i) => {
+                  const isOddTrailing =
+                    corePassedChecks.length % 2 === 1 && i === corePassedChecks.length - 1
+                  return (
+                  <div
+                    key={`core-${i}`}
+                    className={`check-card check-card-passed ${isOddTrailing ? 'check-card-span' : ''}`}
+                    style={{ animationDelay: `${(alertChecks.length + i) * 24}ms` }}
+                  >
+                    <div className="check-badge check-badge-passed">
+                      <Icon name="check" size={15} stroke={2.4} />
+                    </div>
+
+                    <div className="check-card-main">
+                      <div className="check-card-top">
+                        <span className="check-category">{item.category}</span>
+                        <span className="check-status-pill pill-passed">Verified</span>
+                      </div>
+                      <div className="check-title">{item.title}</div>
+                      <div className="check-detail">{item.detail}</div>
+                    </div>
+                  </div>
+                  )
+                })}
+
+                {validSavedConstraints.length > 0 && (
+                  <div
+                    className="check-card check-card-span check-card-constraints"
+                    style={{
+                      animationDelay: `${(alertChecks.length + corePassedChecks.length) * 24}ms`,
+                    }}
+                  >
+                    <div className="check-badge check-badge-passed">
+                      <Icon name="checkCircle" size={16} />
+                    </div>
+
+                    <div className="check-card-main">
+                      <div className="check-card-top">
+                        <span className="check-category">Custom Rule Library</span>
+                        <span className="check-status-pill pill-passed">
+                          {validSavedConstraints.length} Rule{validSavedConstraints.length > 1 ? 's' : ''} Active
+                        </span>
+                      </div>
+                      <div className="check-title">Saved Constraints Validated</div>
+                      <div className="check-detail">
+                        All enabled user-defined rules passed schema and entity resolution checks for solver compilation.
+                      </div>
+
+                      <div className="constraint-chip-list">
+                        {validSavedConstraints.map(rule => (
+                          <button
+                            key={rule.constraintId}
+                            type="button"
+                            className="constraint-valid-chip"
+                            onClick={() => navigate('/constraints')}
+                            title={rule.msg}
+                          >
+                            <Icon name="check" size={12} stroke={2.5} />
+                            <span>Constraint #{rule.constraintId}</span>
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+
+                    <button
+                      type="button"
+                      className="check-manage-button"
+                      onClick={() => navigate('/constraints')}
+                    >
+                      Manage
+                      <Icon name="arrowRight" size={13} />
+                    </button>
+                  </div>
+                )}
               </div>
-            </>
+            </div>
           )}
 
         </section>
@@ -441,7 +738,7 @@ export default function GenerateTimetable() {
           {showRunning && (
             <div className="running-note">
               <span className="running-dot" />
-              Solving constraints — checking every 3 seconds
+              Solving constraints — checking every second
             </div>
           )}
 
@@ -851,18 +1148,26 @@ export default function GenerateTimetable() {
           display: inline-flex;
           align-items: center;
           gap: 6px;
-          padding: 8px 13px;
-          border-radius: 9px;
+          padding: 8px 14px;
+          border-radius: 10px;
           border: 1px solid #c9d9ff;
           background: #f4f7ff;
           color: #245dd6;
-          font-size: 11.5px;
-          font-weight: 750;
+          font-size: 12px;
+          font-weight: 700;
           cursor: pointer;
+          transition: background-color 160ms cubic-bezier(0.23, 1, 0.32, 1),
+            transform 140ms cubic-bezier(0.23, 1, 0.32, 1);
         }
 
-        .refresh-button:hover:not(:disabled) {
-          background: #eaf1ff;
+        @media (hover: hover) {
+          .refresh-button:hover:not(:disabled) {
+            background: #eaf1ff;
+          }
+        }
+
+        .refresh-button:active:not(:disabled) {
+          transform: scale(0.97);
         }
 
         .refresh-button:disabled {
@@ -870,13 +1175,64 @@ export default function GenerateTimetable() {
           cursor: wait;
         }
 
+        .checklist-header-actions {
+          display: flex;
+          align-items: center;
+          gap: 10px;
+          flex-wrap: wrap;
+        }
+
+        .checklist-kpi-strip {
+          display: inline-flex;
+          align-items: center;
+          gap: 8px;
+          flex-wrap: wrap;
+        }
+
+        .kpi-pill {
+          display: inline-flex;
+          align-items: center;
+          gap: 6px;
+          padding: 5px 10px;
+          border-radius: 999px;
+          font-size: 11.5px;
+          font-weight: 650;
+          font-variant-numeric: tabular-nums;
+          border: 1px solid transparent;
+        }
+
+        .kpi-dot {
+          width: 6px;
+          height: 6px;
+          border-radius: 50%;
+          background: currentColor;
+        }
+
+        .kpi-pass {
+          color: #15803d;
+          background: #f0fdf4;
+          border-color: #bbf7d0;
+        }
+
+        .kpi-warn {
+          color: #b45309;
+          background: #fffbeb;
+          border-color: #fde68a;
+        }
+
+        .kpi-issue {
+          color: #b91c1c;
+          background: #fef2f2;
+          border-color: #fecaca;
+        }
+
         .checklist-loading {
           display: flex;
           align-items: center;
           gap: 10px;
           margin: 20px 24px;
-          color: #94a3b8;
-          font-size: 12.5px;
+          color: #64748b;
+          font-size: 13px;
         }
 
         .checklist-loading-spinner {
@@ -892,27 +1248,341 @@ export default function GenerateTimetable() {
           to { transform: rotate(360deg); }
         }
 
+        .checklist-body {
+          padding: 18px 24px 24px;
+          background: #f8fafc;
+          display: flex;
+          flex-direction: column;
+          gap: 14px;
+        }
+
         .checklist-summary {
           display: flex;
           align-items: center;
-          gap: 10px;
-          margin: 20px 24px 14px;
-          padding: 13px 16px;
-          border-radius: 13px;
-          font-size: 13px;
-          font-weight: 750;
+          justify-content: space-between;
+          gap: 16px;
+          flex-wrap: wrap;
+          padding: 14px 18px;
+          border-radius: 14px;
+          background: #ffffff;
+          box-shadow: 0 2px 8px rgba(15, 23, 42, 0.04);
+        }
+
+        .checklist-summary-left {
+          display: flex;
+          align-items: center;
+          gap: 12px;
+        }
+
+        .summary-icon-badge {
+          width: 36px;
+          height: 36px;
+          border-radius: 10px;
+          display: flex;
+          align-items: center;
+          justify-content: center;
+          flex-shrink: 0;
         }
 
         .summary-ready {
-          color: #147447;
-          border: 1px solid #bde8d1;
-          background: #effbf5;
+          border: 1px solid #bbf7d0;
+          border-left: 4px solid #16a34a;
+        }
+
+        .summary-ready .summary-icon-badge {
+          background: #dcfce7;
+          color: #15803d;
+        }
+
+        .summary-ready .summary-tag {
+          color: #15803d;
         }
 
         .summary-blocked {
-          color: #b42318;
-          border: 1px solid #f1c5c1;
-          background: #fff5f4;
+          border: 1px solid #fecaca;
+          border-left: 4px solid #dc2626;
+        }
+
+        .summary-blocked .summary-icon-badge {
+          background: #fee2e2;
+          color: #b91c1c;
+        }
+
+        .summary-blocked .summary-tag {
+          color: #b91c1c;
+        }
+
+        .summary-tag {
+          font-size: 10px;
+          font-weight: 800;
+          letter-spacing: 0.1em;
+          margin-bottom: 2px;
+        }
+
+        .summary-title {
+          font-size: 13.5px;
+          font-weight: 700;
+          color: #0f172a;
+        }
+
+        .summary-fraction {
+          display: flex;
+          align-items: baseline;
+          gap: 5px;
+          font-variant-numeric: tabular-nums;
+          padding: 6px 12px;
+          border-radius: 10px;
+          background: #f1f5f9;
+          color: #475569;
+          font-size: 12px;
+          font-weight: 600;
+        }
+
+        .summary-fraction strong {
+          font-size: 15px;
+          font-weight: 800;
+          color: #0f172a;
+        }
+
+        .checklist-grid {
+          display: grid;
+          grid-template-columns: repeat(2, minmax(0, 1fr));
+          gap: 12px;
+        }
+
+        .check-card {
+          display: flex;
+          align-items: flex-start;
+          gap: 12px;
+          padding: 14px 16px;
+          border-radius: 14px;
+          border: 1px solid #e2e8f0;
+          background: #ffffff;
+          box-shadow: 0 1px 3px rgba(15, 23, 42, 0.03);
+          animation: checkCardIn 220ms cubic-bezier(0.23, 1, 0.32, 1) both;
+          transition: transform 180ms cubic-bezier(0.23, 1, 0.32, 1),
+            border-color 180ms ease;
+        }
+
+        @media (hover: hover) {
+          .check-card:hover {
+            border-color: #cbd5e1;
+          }
+        }
+
+        @keyframes checkCardIn {
+          from {
+            opacity: 0;
+            transform: translateY(5px) scale(0.985);
+          }
+          to {
+            opacity: 1;
+            transform: translateY(0) scale(1);
+          }
+        }
+
+        .check-card-span {
+          grid-column: 1 / -1;
+        }
+
+        .check-card-issue {
+          border-color: #fecaca;
+          border-left: 4px solid #dc2626;
+          background: #fffefe;
+        }
+
+        .check-card-warning {
+          border-color: #fde68a;
+          border-left: 4px solid #d97706;
+          background: #fffefb;
+        }
+
+        .check-badge {
+          width: 30px;
+          height: 30px;
+          border-radius: 9px;
+          display: flex;
+          align-items: center;
+          justify-content: center;
+          flex-shrink: 0;
+          margin-top: 2px;
+        }
+
+        .check-badge-passed {
+          background: #ecfdf5;
+          color: #16a34a;
+          border: 1px solid #bbf7d0;
+        }
+
+        .check-badge-warning {
+          background: #fffbeb;
+          color: #d97706;
+          border: 1px solid #fde68a;
+        }
+
+        .check-badge-issue {
+          background: #fef2f2;
+          color: #dc2626;
+          border: 1px solid #fecaca;
+        }
+
+        .check-card-main {
+          flex: 1;
+          min-width: 0;
+        }
+
+        .check-card-top {
+          display: flex;
+          align-items: center;
+          justify-content: space-between;
+          gap: 8px;
+          margin-bottom: 3px;
+        }
+
+        .check-category {
+          font-size: 10px;
+          font-weight: 800;
+          letter-spacing: 0.1em;
+          text-transform: uppercase;
+          color: #64748b;
+        }
+
+        .check-status-pill {
+          font-size: 10.5px;
+          font-weight: 700;
+          padding: 2px 8px;
+          border-radius: 999px;
+        }
+
+        .pill-passed {
+          color: #15803d;
+          background: #f0fdf4;
+          border: 1px solid #dcfce7;
+        }
+
+        .pill-warning {
+          color: #b45309;
+          background: #fffbeb;
+          border: 1px solid #fde68a;
+        }
+
+        .pill-issue {
+          color: #b91c1c;
+          background: #fef2f2;
+          border: 1px solid #fecaca;
+        }
+
+        .check-title {
+          font-size: 13.5px;
+          font-weight: 750;
+          color: #0f172a;
+          line-height: 1.3;
+        }
+
+        .check-detail {
+          margin-top: 3px;
+          font-size: 12.5px;
+          line-height: 1.48;
+          color: #475569;
+          word-break: break-word;
+        }
+
+        .check-raw-details {
+          margin-top: 8px;
+          font-size: 11.5px;
+          color: #64748b;
+        }
+
+        .check-raw-details summary {
+          cursor: pointer;
+          font-weight: 600;
+          color: #475569;
+        }
+
+        .check-raw-details pre {
+          margin: 6px 0 0;
+          padding: 10px 12px;
+          border-radius: 8px;
+          background: #f8fafc;
+          border: 1px solid #e2e8f0;
+          white-space: pre-wrap;
+          word-break: break-word;
+          font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+          font-size: 11px;
+          color: #334155;
+        }
+
+        .check-fix-button,
+        .check-manage-button {
+          display: inline-flex;
+          align-items: center;
+          gap: 5px;
+          flex-shrink: 0;
+          align-self: center;
+          padding: 7px 12px;
+          border-radius: 9px;
+          font-size: 12px;
+          font-weight: 700;
+          cursor: pointer;
+          transition: background-color 150ms ease, transform 130ms cubic-bezier(0.23, 1, 0.32, 1);
+        }
+
+        .check-fix-button {
+          border: 1px solid #fca5a5;
+          background: #fef2f2;
+          color: #b91c1c;
+        }
+
+        .check-manage-button {
+          border: 1px solid #cbd5e1;
+          background: #f8fafc;
+          color: #334155;
+        }
+
+        @media (hover: hover) {
+          .check-fix-button:hover {
+            background: #fee2e2;
+          }
+          .check-manage-button:hover {
+            background: #f1f5f9;
+          }
+        }
+
+        .check-fix-button:active,
+        .check-manage-button:active {
+          transform: scale(0.97);
+        }
+
+        .constraint-chip-list {
+          display: flex;
+          flex-wrap: wrap;
+          gap: 8px;
+          margin-top: 10px;
+        }
+
+        .constraint-valid-chip {
+          display: inline-flex;
+          align-items: center;
+          gap: 5px;
+          padding: 5px 10px;
+          border-radius: 999px;
+          border: 1px solid #bbf7d0;
+          background: #f0fdf4;
+          color: #166534;
+          font-size: 11.5px;
+          font-weight: 650;
+          cursor: pointer;
+          transition: background-color 140ms ease, transform 130ms cubic-bezier(0.23, 1, 0.32, 1);
+        }
+
+        @media (hover: hover) {
+          .constraint-valid-chip:hover {
+            background: #dcfce7;
+          }
+        }
+
+        .constraint-valid-chip:active {
+          transform: scale(0.96);
         }
 
         .checklist-rows {
@@ -1227,9 +1897,25 @@ export default function GenerateTimetable() {
            RESPONSIVE
         ========================= */
 
+        @media (max-width: 860px) {
+          .checklist-grid {
+            grid-template-columns: 1fr;
+          }
+        }
+
         @media (max-width: 800px) {
           .solver-chip-row {
             grid-template-columns: repeat(2, minmax(0, 1fr));
+          }
+        }
+
+        @media (prefers-reduced-motion: reduce) {
+          .check-card,
+          .checklist-row,
+          .hero-icon,
+          .generate-button,
+          .generate-button-glow {
+            animation: none !important;
           }
         }
 

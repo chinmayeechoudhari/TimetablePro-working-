@@ -264,9 +264,9 @@ export default function TeacherAvailabilityForm() {
       const [tRes, sRes, rRes, drRes, ttRes, subRes, clsRes, rmRes, termsRes] = await Promise.all([
         axios.get(`${BASE}/teachers`),
         axios.get(`${BASE}/timeslots`),
-        axios.get(`${BASE}/teacher-availabilities`),
+        axios.get(`${BASE}/teacher-availabilities`).catch(() => ({ data: [] })),
         axios.get(`${BASE}/teacher-availabilities/dates`).catch(() => ({ data: [] })),
-        axios.get(`${BASE}/timetable`),
+        axios.get(`${BASE}/timetable`).catch(() => ({ data: [] })),
         axios.get(`${BASE}/subjects`),
         axios.get(`${BASE}/classes`).catch(() => ({ data: [] })),
         axios.get(`${BASE}/rooms`).catch(() => ({ data: [] })),
@@ -299,7 +299,12 @@ export default function TeacherAvailabilityForm() {
       if (term?.term_id) {
         const [versRes, evRes] = await Promise.all([
           axios.get(`${BASE}/semester/terms/${term.term_id}/versions`, {
-            params: { include_sessions: false, include_active_sessions: true },
+            params: {
+              include_sessions: false,
+              include_active_sessions: true,
+              published_only: isTeacher,
+            },
+            timeout: 20000,
           }).catch(() => ({ data: [] })),
           axios.get(`${BASE}/calendar/terms/${term.term_id}/events`).catch(() => ({ data: [] })),
         ])
@@ -307,7 +312,12 @@ export default function TeacherAvailabilityForm() {
         setCalendarEvents(approvedEvents)
         const versions = versRes.data || []
         const publishedVer = versions.find(v => v.status === 'published')
-        const chosen = isTeacher ? publishedVer : (publishedVer || versions[0])
+        const hydratedVer = versions.find(v => Array.isArray(v.sessions))
+        let chosen = isTeacher ? publishedVer : (hydratedVer || versions[0] || publishedVer)
+        if (chosen && !Array.isArray(chosen.sessions) && chosen.version_id) {
+          const fullVerRes = await axios.get(`${BASE}/semester/versions/${chosen.version_id}`).catch(() => null)
+          if (fullVerRes?.data) chosen = fullVerRes.data
+        }
         if (chosen) {
           loadedSemester = true
           loadedSessions = (chosen.sessions || []).map(s => ({

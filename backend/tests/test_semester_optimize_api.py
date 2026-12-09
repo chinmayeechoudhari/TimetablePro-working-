@@ -374,3 +374,125 @@ def test_optimize_applies_global_and_matching_semester_constraints_only(monkeypa
         "Global rule", "Semester 7 rule"
     ]
     db.commit.assert_not_called()
+
+
+def test_optimize_reschedules_baseline_sessions_violating_new_hard_forbid():
+    import json
+    from app.api.semester_optimize import OptimizeSemesterRequest
+    from app.models.calendar import CalendarEvent
+    from app.models.models import (
+        Room,
+        Subject,
+        SubjectDefinition,
+        Teacher,
+        TeacherAvailability,
+        TeacherDateUnavailability,
+        TeachingAssignment,
+        TimeSlot,
+        Timetable,
+    )
+    from app.models.semester import ScheduledSession, TimetableVersion
+
+    term = SimpleNamespace(
+        term_id=7,
+        academic_year="2026-27",
+        start_date=date(2026, 7, 6),
+        end_date=date(2026, 7, 6),
+        working_days_json='["Monday"]',
+    )
+    rule_payload = {
+        "constraint_type": "hard",
+        "expression": {
+            "kind": "forbid",
+            "filter": {
+                "kind": "and",
+                "conditions": [
+                    {"kind": "atomic", "field": "room", "operator": "eq", "value": "101"},
+                    {"kind": "atomic", "field": "day", "operator": "eq", "value": "Monday"},
+                    {"kind": "atomic", "field": "period", "operator": "eq", "value": 1},
+                ],
+            },
+        },
+        "explanation": "Room 101 may not be scheduled on Monday during period 1.",
+        "assumptions": [],
+    }
+    baseline_session = SimpleNamespace(
+        session_id=10,
+        session_date=date(2026, 7, 6),
+        weekday="Monday",
+        period_number=1,
+        slot_id=1,
+        class_id=3,
+        subject_id=2,
+        teacher_id=4,
+        room_id=1,
+        session_status="scheduled",
+        is_locked=False,
+        lock_reason=None,
+        original_session_id=None,
+        source_event_id=None,
+        outcome_note=None,
+        replacement_approved=False,
+    )
+    baseline_version = SimpleNamespace(version_number=1, status="published", sessions=[baseline_session])
+    slots = [
+        SimpleNamespace(slot_id=1, day="Monday", period_number=1),
+        SimpleNamespace(slot_id=2, day="Monday", period_number=2),
+    ]
+    rooms = [
+        SimpleNamespace(room_id=1, room_number="101", room_type="classroom"),
+        SimpleNamespace(room_id=2, room_number="102", room_type="classroom"),
+    ]
+    rows = {
+        AcademicTerm: FakeQuery(first=term),
+        Constraint: FakeQuery(all_rows=[
+            SimpleNamespace(constraint_id=11, constraint_type="hard", parameters_json=json.dumps(rule_payload))
+        ]),
+        TimeSlot: FakeQuery(all_rows=slots),
+        TeachingAssignment: FakeQuery(all_rows=[SimpleNamespace(teacher_id=4, subject_id=2, definition_id=10)]),
+        SubjectDefinition: FakeQuery(all_rows=[SimpleNamespace(definition_id=10, term_id=7, group_id=1)]),
+        Subject: FakeQuery(all_rows=[SimpleNamespace(subject_id=2, class_id=3, periods_per_week=1, subject_type="theory", term_id=7)]),
+        Teacher: FakeQuery(all_rows=[SimpleNamespace(teacher_id=4, max_periods_per_day=6)]),
+        Room: FakeQuery(all_rows=rooms),
+        CalendarEvent: FakeQuery(all_rows=[]),
+        TeacherAvailability: FakeQuery(all_rows=[]),
+        TeacherDateUnavailability: FakeQuery(all_rows=[]),
+        TimetableVersion: FakeQuery(first=baseline_version, all_rows=[baseline_version]),
+        Timetable: FakeQuery(all_rows=[]),
+    }
+
+    class RoomAwareQuery(FakeQuery):
+        def filter(self, *args, **kwargs):
+            return self
+
+    def query_for(model):
+        q = rows[model]
+        return RoomAwareQuery(first=q.first_result, count=q.count_result, all_rows=q.all_result)
+
+    db = Mock()
+    db.query.side_effect = query_for
+    added = []
+    db.add.side_effect = added.append
+
+    def flush():
+        for obj in added:
+            if isinstance(obj, TimetableVersion):
+                obj.version_id = 71
+
+    def refresh(version):
+        version.sessions = [obj for obj in added if isinstance(obj, ScheduledSession)]
+        for idx, sess in enumerate(version.sessions, start=1):
+            sess.session_id = idx
+
+    db.flush.side_effect = flush
+    db.refresh.side_effect = refresh
+
+    response = optimize_semester(
+        term_id=7,
+        payload=OptimizeSemesterRequest(rebuild_from_weekly=False),
+        db=db,
+    )
+
+    assert response["session_count"] == 1
+    assert response["sessions"][0]["room_id"] == 2
+    assert response["sessions"][0]["period_number"] == 1

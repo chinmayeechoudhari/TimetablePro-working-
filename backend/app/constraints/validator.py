@@ -3,6 +3,7 @@ from __future__ import annotations
 from app.constraints.schemas import GeneratedConstraint
 from app.constraints.resolver import (
     EntityResolutionError,
+    _normalize,
     resolve_teacher,
     resolve_subject_candidates,
     resolve_class,
@@ -156,6 +157,16 @@ def _resolve_subject_in_context(db, name: str, context: dict) -> None:
         raise EntityResolutionError(
             f"Subject '{name}' does not have a registration matching the selected class/type."
         )
+
+    # A subject such as DBMS can exist across multiple divisions or types (theory/lab).
+    # When all candidates share the same subject name, the compiler resolves every matching
+    # subject_id across classes uniformly.
+    distinct_names = {
+        _normalize(getattr(subject, "subject_name", name))
+        for subject in candidates
+    }
+    if len(distinct_names) == 1:
+        return
 
     names = ", ".join(str(getattr(subject, "subject_name", name)) for subject in candidates[:5])
     raise EntityResolutionError(f"Multiple subjects matched '{name}': {names}.")

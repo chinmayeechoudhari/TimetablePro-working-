@@ -136,11 +136,11 @@ export default function StatusDashboard() {
       setError("");
 
       const results = await Promise.allSettled([
-        apiGet(`${BASE}/teachers`, { forceRefresh }),
-        apiGet(`${BASE}/rooms`, { forceRefresh }),
-        apiGet(`${BASE}/classes`, { forceRefresh }),
-        apiGet(`${BASE}/subjects`, { forceRefresh }),
-        apiGet(`${BASE}/validate`, { forceRefresh, ttl: 30000 }),
+        apiGet(`${BASE}/teachers`, { forceRefresh, timeout: 15000 }),
+        apiGet(`${BASE}/rooms`, { forceRefresh, timeout: 15000 }),
+        apiGet(`${BASE}/classes`, { forceRefresh, timeout: 15000 }),
+        apiGet(`${BASE}/subjects`, { forceRefresh, timeout: 15000 }),
+        apiGet(`${BASE}/validate`, { forceRefresh, ttl: 30000, timeout: 15000 }),
       ]);
 
       const [teacherRes, roomRes, classRes, subjectRes, validationRes] = results;

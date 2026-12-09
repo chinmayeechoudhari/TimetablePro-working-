@@ -4,7 +4,7 @@ import re
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
 from sqlalchemy import func
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, selectinload
 
 from app.core.config import get_db
 from app.models.calendar import AcademicTerm
@@ -68,7 +68,12 @@ def _serialize_group(group: AcademicGroup) -> dict:
 
 @router.get("")
 def list_structure(db: Session = Depends(get_db)):
-    groups = db.query(AcademicGroup).order_by(AcademicGroup.department, AcademicGroup.year_of_study).all()
+    groups = (
+        db.query(AcademicGroup)
+        .options(selectinload(AcademicGroup.divisions))
+        .order_by(AcademicGroup.department, AcademicGroup.year_of_study)
+        .all()
+    )
     linked_class_ids = {d.class_id for g in groups for d in g.divisions}
     legacy_classes = (
         db.query(Class).filter(~Class.class_id.in_(linked_class_ids)).order_by(Class.class_name).all()

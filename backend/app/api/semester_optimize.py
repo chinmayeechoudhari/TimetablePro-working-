@@ -52,6 +52,8 @@ class OptimizeSemesterRequest(BaseModel):
     notes: str | None = None
     max_time_seconds: float = 120.0
     auto_publish: bool = False
+    rebuild_from_weekly: bool = False
+    include_sessions: bool = True
 
 
 def _compile_hard_forbid_predicates(dynamic_constraints, data):
@@ -102,11 +104,15 @@ def optimize_semester(term_id: int, payload: OptimizeSemesterRequest | None = No
                       max_time_seconds: float = 120.0, db: Session = Depends(get_db)):
     """Solve dated semester sessions and save a new draft; never publish automatically."""
     auto_publish = False
+    rebuild_from_weekly = False
+    include_sessions = True
     if payload:
         created_by = payload.created_by or created_by
         notes = payload.notes or notes
         max_time_seconds = payload.max_time_seconds or max_time_seconds
         auto_publish = bool(payload.auto_publish)
+        rebuild_from_weekly = bool(payload.rebuild_from_weekly)
+        include_sessions = bool(payload.include_sessions)
     term = db.query(AcademicTerm).filter(AcademicTerm.term_id == term_id).first()
     if term is None:
         raise HTTPException(status_code=404, detail="Academic term not found.")
@@ -230,69 +236,73 @@ def optimize_semester(term_id: int, payload: OptimizeSemesterRequest | None = No
             for s in v.sessions if s.session_status in {"scheduled", "cancelled"}
         )
 
-    pub_q = db.query(TimetableVersion)
-    if hasattr(pub_q, "options"):
-        pub_q = pub_q.options(selectinload(TimetableVersion.sessions))
-    published_version = pub_q.filter(
-        TimetableVersion.term_id == term_id,
-        TimetableVersion.status == "published",
-    ).order_by(TimetableVersion.version_number.desc()).first()
-
-    if published_version and _has_closure_sessions(published_version):
-        baseline_version = published_version
-    elif published_version:
-        baseline_version = published_version
-    else:
-        all_q = db.query(TimetableVersion)
-        if hasattr(all_q, "options"):
-            all_q = all_q.options(selectinload(TimetableVersion.sessions))
-        all_versions = all_q.filter(
-            TimetableVersion.term_id == term_id,
-        ).order_by(TimetableVersion.version_number.desc()).all()
-        baseline_version = next((v for v in all_versions if _has_closure_sessions(v)), all_versions[0] if all_versions else None)
-
-    # Session locking is intentionally outside this workflow phase. Closure
-    # rescheduling is solved from the current term data without carrying locks.
-
     makeup_preferences = []
-    baseline_sessions = [
-        s for s in (baseline_version.sessions if baseline_version else [])
-        if term.start_date <= s.session_date <= term.end_date
-    ]
-    if len(baseline_sessions) < 1400:
-        try:
-            weekly_rows = db.query(Timetable).all()
-            slots_dict = {x.slot_id: x for x in db.query(TimeSlot).all()}
-        except Exception:
-            weekly_rows = []
-            slots_dict = {}
-        if weekly_rows and slots_dict:
-            synthetic_sessions = []
-            for day_offset in range((term.end_date - term.start_date).days + 1):
-                day = term.start_date + timedelta(days=day_offset)
-                day_name = day.strftime("%A")
-                for row in weekly_rows:
-                    slot = slots_dict.get(row.slot_id)
-                    if slot and slot.day == day_name:
-                        synthetic_sessions.append(type("BaseSession", (), {
-                            "session_id": None,
-                            "session_date": day,
-                            "weekday": day_name,
-                            "period_number": slot.period_number,
-                            "slot_id": row.slot_id,
-                            "class_id": row.class_id,
-                            "subject_id": row.subject_id,
-                            "teacher_id": row.teacher_id,
-                            "room_id": row.room_id,
-                            "session_status": "scheduled",
-                            "is_locked": False,
-                            "lock_reason": None,
-                            "original_session_id": None,
-                            "source_event_id": None,
-                            "outcome_note": None,
-                            "replacement_approved": False,
-                        })())
-            baseline_sessions = synthetic_sessions
+    if rebuild_from_weekly:
+        baseline_version = None
+        baseline_sessions = []
+    else:
+        pub_q = db.query(TimetableVersion)
+        if hasattr(pub_q, "options"):
+            pub_q = pub_q.options(selectinload(TimetableVersion.sessions))
+        published_version = pub_q.filter(
+            TimetableVersion.term_id == term_id,
+            TimetableVersion.status == "published",
+        ).order_by(TimetableVersion.version_number.desc()).first()
+
+        if published_version:
+            baseline_version = published_version
+        else:
+            all_q = db.query(TimetableVersion)
+            if hasattr(all_q, "options"):
+                all_q = all_q.options(selectinload(TimetableVersion.sessions))
+            all_versions = all_q.filter(
+                TimetableVersion.term_id == term_id,
+            ).order_by(TimetableVersion.version_number.desc()).all()
+            baseline_version = next((v for v in all_versions if _has_closure_sessions(v)), all_versions[0] if all_versions else None)
+
+        baseline_sessions = [
+            s for s in (baseline_version.sessions if baseline_version else [])
+            if term.start_date <= s.session_date <= term.end_date
+        ]
+    try:
+        weekly_rows = db.query(Timetable).all()
+        slots_dict = {x.slot_id: x for x in db.query(TimeSlot).all()}
+    except Exception:
+        weekly_rows = []
+        slots_dict = {}
+
+    term_subject_ids = {s.subject_id for s in subjects}
+    term_weekly_rows = [row for row in weekly_rows if row.subject_id in term_subject_ids]
+    baseline_pairs = {(s.class_id, s.subject_id) for s in baseline_sessions}
+    weekly_pairs = {(row.class_id, row.subject_id) for row in term_weekly_rows}
+
+    if term_weekly_rows and slots_dict and (rebuild_from_weekly or len(baseline_sessions) < 1400 or weekly_pairs != baseline_pairs):
+        synthetic_sessions = []
+        for day_offset in range((term.end_date - term.start_date).days + 1):
+            day = term.start_date + timedelta(days=day_offset)
+            day_name = day.strftime("%A")
+            for row in term_weekly_rows:
+                slot = slots_dict.get(row.slot_id)
+                if slot and slot.day == day_name:
+                    synthetic_sessions.append(type("BaseSession", (), {
+                        "session_id": None,
+                        "session_date": day,
+                        "weekday": day_name,
+                        "period_number": slot.period_number,
+                        "slot_id": row.slot_id,
+                        "class_id": row.class_id,
+                        "subject_id": row.subject_id,
+                        "teacher_id": row.teacher_id,
+                        "room_id": row.room_id,
+                        "session_status": "scheduled",
+                        "is_locked": False,
+                        "lock_reason": None,
+                        "original_session_id": None,
+                        "source_event_id": None,
+                        "outcome_note": None,
+                        "replacement_approved": False,
+                    })())
+        baseline_sessions = synthetic_sessions
         for old_session in baseline_sessions:
             if old_session.session_status not in {"scheduled", "cancelled"}:
                 continue
@@ -372,10 +382,38 @@ def optimize_semester(term_id: int, payload: OptimizeSemesterRequest | None = No
             "replacements": [],
         }
 
-        # 1. Unaffected regular sessions from baseline (excluding closed, suppressed, and teacher-unavailable slots)
+        slots_by_day = defaultdict(list)
+        for s in slots:
+            slots_by_day[s.day].append(s)
+
+        room_type_by_id = {r.room_id: str(r.room_type or "classroom").strip().lower() for r in rooms}
+        rooms_by_type = defaultdict(list)
+        for r in rooms:
+            rooms_by_type[room_type_by_id[r.room_id]].append(r.room_id)
+
+        eligible_teachers_by_subject = defaultdict(list)
+        for t_id, s_id in teacher_subject_pairs:
+            if t_id not in eligible_teachers_by_subject[s_id]:
+                eligible_teachers_by_subject[s_id].append(t_id)
+
+        try:
+            hard_forbid_preds = _compile_hard_forbid_predicates(dynamic_constraints, {
+                "db": db,
+                "slot_period": {s.slot_id: s.period_number for s in slots},
+                "room_types": room_type_by_id,
+                "subject_types": {s.subject_id: str(s.subject_type or "theory").strip().lower() for s in subjects},
+            })
+        except (ValueError, TypeError, KeyError, NotImplementedError, EntityResolutionError):
+            hard_forbid_preds = []
+
+        def is_hard_forbidden(s_date, slot_id, class_id, subject_id, t_id, room_id):
+            return any(fn(s_date, slot_id, class_id, subject_id, t_id, room_id) for fn in hard_forbid_preds)
+
+        # 1. Unaffected regular sessions from baseline (excluding closed, suppressed, teacher-unavailable, and hard-forbidden slots)
         unaffected_records = []
         suppressed_records = []
         unavail_affected_sessions = []
+        hard_forbid_affected_keys = set()
         busy_class = set()
         busy_teacher = set()
         busy_room = set()
@@ -406,7 +444,12 @@ def optimize_semester(term_id: int, payload: OptimizeSemesterRequest | None = No
                     "replacement_approved": False,
                 })
             elif old.session_status == "scheduled":
-                if is_teacher_unavail(old.teacher_id, old.session_date, old.slot_id, old.weekday, old.period_number):
+                hard_violation = is_hard_forbidden(
+                    old.session_date, old.slot_id, old.class_id, old.subject_id, old.teacher_id, old.room_id
+                )
+                if hard_violation or is_teacher_unavail(old.teacher_id, old.session_date, old.slot_id, old.weekday, old.period_number):
+                    if hard_violation:
+                        hard_forbid_affected_keys.add((old.session_date, old.period_number, old.class_id))
                     unavail_affected_sessions.append(old)
                     continue
                 unaffected_records.append({
@@ -430,33 +473,6 @@ def optimize_semester(term_id: int, payload: OptimizeSemesterRequest | None = No
                 busy_class.add((old.session_date, old.period_number, old.class_id))
                 busy_teacher.add((old.session_date, old.period_number, old.teacher_id))
                 busy_room.add((old.session_date, old.period_number, old.room_id))
-
-        slots_by_day = defaultdict(list)
-        for s in slots:
-            slots_by_day[s.day].append(s)
-
-        room_type_by_id = {r.room_id: str(r.room_type or "classroom").strip().lower() for r in rooms}
-        rooms_by_type = defaultdict(list)
-        for r in rooms:
-            rooms_by_type[room_type_by_id[r.room_id]].append(r.room_id)
-
-        eligible_teachers_by_subject = defaultdict(list)
-        for t_id, s_id in teacher_subject_pairs:
-            if t_id not in eligible_teachers_by_subject[s_id]:
-                eligible_teachers_by_subject[s_id].append(t_id)
-
-        try:
-            hard_forbid_preds = _compile_hard_forbid_predicates(dynamic_constraints, {
-                "db": db,
-                "slot_period": {s.slot_id: s.period_number for s in slots},
-                "room_types": room_type_by_id,
-                "subject_types": {s.subject_id: str(s.subject_type or "theory").strip().lower() for s in subjects},
-            })
-        except (ValueError, TypeError, KeyError, NotImplementedError, EntityResolutionError):
-            hard_forbid_preds = []
-
-        def is_hard_forbidden(s_date, slot_id, class_id, subject_id, t_id, room_id):
-            return any(fn(s_date, slot_id, class_id, subject_id, t_id, room_id) for fn in hard_forbid_preds)
 
         teacher_max = {t.teacher_id: max(0, int(t.max_periods_per_day or 0)) for t in teachers}
         teacher_daily_count = defaultdict(int)
@@ -613,10 +629,12 @@ def optimize_semester(term_id: int, payload: OptimizeSemesterRequest | None = No
             cand_rooms = [old_session.room_id] + [rid for rid in rooms_by_type.get(req_type, []) if rid != old_session.room_id]
             found = False
 
-            # Candidate dates: same ISO week first (prefer later days in week, then earlier), then nearby weeks
+            # Candidate dates: same ISO week first (same date for alternate room/slot, then later/earlier days), then nearby weeks
             same_week_start = orig_date - timedelta(days=orig_date.weekday())
             all_week_days = [same_week_start + timedelta(days=i) for i in range(6)]
-            same_week_dates = [d for d in all_week_days if d > orig_date] + [d for d in reversed(all_week_days) if d < orig_date]
+            same_week_dates = [orig_date] + [d for d in all_week_days if d > orig_date] + [d for d in reversed(all_week_days) if d < orig_date]
+            is_hard_reason = (orig_date, old_session.period_number, old_session.class_id) in hard_forbid_affected_keys
+            displaced_reason = "hard constraint" if is_hard_reason else "teacher unavailable"
             nearby_dates = []
             for day_diff in range(1, 22):
                 for sign in (1, -1):
@@ -671,7 +689,7 @@ def optimize_semester(term_id: int, payload: OptimizeSemesterRequest | None = No
                         "closure_conflict": False,
                         "original_session_id": old_session.session_id,
                         "source_event_id": None,
-                        "outcome_note": f"Rescheduled from {orig_date.isoformat()} P{old_session.period_number} (teacher unavailable).",
+                        "outcome_note": f"Rescheduled from {orig_date.isoformat()} P{old_session.period_number} ({displaced_reason}).",
                         "replacement_approved": False,
                     })
                     reschedule_report["replacements"].append({
@@ -682,7 +700,7 @@ def optimize_semester(term_id: int, payload: OptimizeSemesterRequest | None = No
                         "class_id": old_session.class_id,
                         "subject_id": old_session.subject_id,
                         "same_week": candidate_date.isocalendar()[:2] == orig_date.isocalendar()[:2],
-                        "closure_event": "Teacher unavailability",
+                        "closure_event": "Hard constraint" if is_hard_reason else "Teacher unavailability",
                         "replacement_is_in_solver_output": True,
                     })
                     reschedule_report["teacher_unavail_replaced"] += 1
@@ -884,32 +902,67 @@ def optimize_semester(term_id: int, payload: OptimizeSemesterRequest | None = No
     db.add(version)
     db.flush()
 
-    session_records = [
-        ScheduledSession(version_id=version.version_id, **item)
-        for item in all_final_sessions
-    ]
-    for rec in session_records:
-        db.add(rec)
+    if not isinstance(db, Session):
+        session_records = [
+            ScheduledSession(version_id=version.version_id, **item)
+            for item in all_final_sessions
+        ]
+        for rec in session_records:
+            db.add(rec)
+        try:
+            db.commit()
+        except IntegrityError as exc:
+            db.rollback()
+            raise HTTPException(status_code=409, detail="Optimized draft conflicts with a database uniqueness rule. No draft was saved.") from exc
+        db.refresh(version)
+        session_source = version.sessions or session_records
+    else:
+        rows_to_insert = []
+        for item in all_final_sessions:
+            rows_to_insert.append({
+                "version_id": version.version_id,
+                "session_date": item["session_date"],
+                "weekday": item["weekday"],
+                "period_number": item["period_number"],
+                "slot_id": item.get("slot_id"),
+                "class_id": item["class_id"],
+                "subject_id": item["subject_id"],
+                "teacher_id": item["teacher_id"],
+                "room_id": item["room_id"],
+                "session_status": item.get("session_status", "scheduled"),
+                "is_locked": bool(item.get("is_locked", False)),
+                "lock_reason": item.get("lock_reason"),
+                "closure_conflict": bool(item.get("closure_conflict", False)),
+                "original_session_id": item.get("original_session_id"),
+                "source_event_id": item.get("source_event_id"),
+                "outcome_note": item.get("outcome_note"),
+                "replacement_approved": bool(item.get("replacement_approved", False)),
+            })
 
-    try:
-        db.commit()
-    except IntegrityError as exc:
-        db.rollback()
-        raise HTTPException(status_code=409, detail="Optimized draft conflicts with a database uniqueness rule. No draft was saved.") from exc
+        try:
+            table = ScheduledSession.__table__
+            chunk_size = 500
+            for start_idx in range(0, len(rows_to_insert), chunk_size):
+                chunk = rows_to_insert[start_idx:start_idx + chunk_size]
+                if include_sessions:
+                    res_ids = db.execute(table.insert().returning(table.c.session_id), chunk).scalars().all()
+                    for row_dict, sid in zip(chunk, res_ids):
+                        row_dict["session_id"] = sid
+                else:
+                    db.execute(table.insert(), chunk)
+            db.commit()
+        except IntegrityError as exc:
+            db.rollback()
+            raise HTTPException(status_code=409, detail="Optimized draft conflicts with a database uniqueness rule. No draft was saved.") from exc
+        session_source = rows_to_insert
 
-    db.refresh(version)
-    return {
-        "status": solver_status,
-        "version_status": version.status,
-        "objective_value": 0,
-        "version_id": version.version_id,
-        "version_number": version.version_number,
-        "term_id": term_id,
-        "draft_only": version.status != "published",
-        "session_count": len(all_final_sessions),
-        "calendar_reschedule_report": reschedule_report,
-        "hour_accounting": result.get("hour_accounting", []) if "result" in locals() and isinstance(result, dict) else [],
-        "sessions": [{
+    version_id_val = version.version_id
+    version_number_val = version.version_number
+    version_status_val = version.status
+
+    serialized_sessions = []
+    if include_sessions:
+        serialized_sessions = [{
             "session_id": getattr(s, "session_id", None) if hasattr(s, "session_id") else s.get("session_id"),
             "date": s.session_date.isoformat() if hasattr(s, "session_date") and hasattr(s.session_date, "isoformat") else (s["session_date"].isoformat() if hasattr(s.get("session_date"), "isoformat") else str(getattr(s, "session_date", s.get("session_date")))),
             "session_date": s.session_date.isoformat() if hasattr(s, "session_date") and hasattr(s.session_date, "isoformat") else (s["session_date"].isoformat() if hasattr(s.get("session_date"), "isoformat") else str(getattr(s, "session_date", s.get("session_date")))),
@@ -928,7 +981,20 @@ def optimize_semester(term_id: int, payload: OptimizeSemesterRequest | None = No
             "source_event_id": s.source_event_id if hasattr(s, "source_event_id") else s.get("source_event_id"),
             "outcome_note": s.outcome_note if hasattr(s, "outcome_note") else s.get("outcome_note"),
             "replacement_approved": bool(s.replacement_approved) if hasattr(s, "replacement_approved") else s.get("replacement_approved", False),
-        } for s in sorted(version.sessions or session_records, key=lambda x: (x.session_date if hasattr(x, "session_date") else x["session_date"], x.period_number if hasattr(x, "period_number") else x["period_number"], x.class_id if hasattr(x, "class_id") else x["class_id"]))],
+        } for s in sorted(session_source, key=lambda x: (x.session_date if hasattr(x, "session_date") else x["session_date"], x.period_number if hasattr(x, "period_number") else x["period_number"], x.class_id if hasattr(x, "class_id") else x["class_id"]))]
+
+    return {
+        "status": solver_status,
+        "version_status": version_status_val,
+        "objective_value": 0,
+        "version_id": version_id_val,
+        "version_number": version_number_val,
+        "term_id": term_id,
+        "draft_only": version_status_val != "published",
+        "session_count": len(all_final_sessions),
+        "calendar_reschedule_report": reschedule_report,
+        "hour_accounting": result.get("hour_accounting", []) if "result" in locals() and isinstance(result, dict) else [],
+        "sessions": serialized_sessions,
         "message": "Draft saved. Review it before publishing.",
     }
 

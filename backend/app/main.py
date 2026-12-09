@@ -25,7 +25,8 @@ from app.api.semester import router as semester_router
 from app.api.semester_workflow import router as semester_workflow_router
 from app.api.semester_optimize import router as semester_optimize_router
 
-from app.core.config import Base, engine
+from app.core.config import Base, engine, is_sqlite
+from app.core.read_cache import ReadCacheMiddleware, register_commit_invalidation
 from app.models import models
 from app.models import calendar as calendar_models
 from app.models import semester as semester_models
@@ -58,6 +59,7 @@ _raw_origins = os.getenv(
 )
 _origins = [o.strip() for o in _raw_origins.split(",") if o.strip()]
 
+app.add_middleware(ReadCacheMiddleware, enabled=not is_sqlite)
 app.add_middleware(GZipMiddleware, minimum_size=1000)
 
 app.add_middleware(
@@ -68,6 +70,9 @@ app.add_middleware(
     allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
     allow_headers=["*"],
 )
+
+if not is_sqlite:
+    register_commit_invalidation()
 
 
 # ── Global Exception Handler ────────────────────────────────

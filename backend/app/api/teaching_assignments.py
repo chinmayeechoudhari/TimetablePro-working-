@@ -1,7 +1,7 @@
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
 from sqlalchemy.exc import IntegrityError
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, joinedload, selectinload
 
 from app.core.config import get_db
 from app.models.calendar import AcademicTerm
@@ -21,7 +21,11 @@ class AssignmentReassign(BaseModel):
 
 @router.get("")
 def list_assignments(term_id: int | None = None, db: Session = Depends(get_db)):
-    query = db.query(TeachingAssignment)
+    query = db.query(TeachingAssignment).options(
+        joinedload(TeachingAssignment.teacher),
+        joinedload(TeachingAssignment.subject_definition),
+        joinedload(TeachingAssignment.division).joinedload(Division.academic_group),
+    )
     if term_id is not None:
         query = query.join(SubjectDefinition).filter(SubjectDefinition.term_id == term_id)
     rows = query.order_by(TeachingAssignment.assignment_id.asc()).all()
@@ -35,7 +39,15 @@ def list_assignments(term_id: int | None = None, db: Session = Depends(get_db)):
 
 @router.get("/groups")
 def assignment_groups(term_id: int | None = None, db: Session = Depends(get_db)):
-    groups = db.query(AcademicGroup).order_by(AcademicGroup.department, AcademicGroup.year_of_study, AcademicGroup.group_id).all()
+    groups = (
+        db.query(AcademicGroup)
+        .options(
+            selectinload(AcademicGroup.divisions),
+            selectinload(AcademicGroup.subject_definitions),
+        )
+        .order_by(AcademicGroup.department, AcademicGroup.year_of_study, AcademicGroup.group_id)
+        .all()
+    )
     return [{
         "group_id": g.group_id,
         "label": f"{g.department} - {year_label(g.year_of_study)}",
