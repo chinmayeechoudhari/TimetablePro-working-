@@ -97,11 +97,12 @@ def delete_timeslot(slot_id: int, db: Session = Depends(get_db)) -> TimeSlotRead
         period_number=timeslot.period_number,
     )
 
-    # Clear timetable and availability rows that reference this slot
-    from app.models.models import Timetable, TeacherAvailability
+    # Clear timetable, availability, and session rows that reference this slot
+    from app.models.models import Timetable, TeacherAvailability, TeacherDateUnavailability
     from app.models.semester import ScheduledSession
-    db.query(Timetable).filter(Timetable.slot_id == slot_id).delete()
-    db.query(TeacherAvailability).filter(TeacherAvailability.slot_id == slot_id).delete()
+    db.query(Timetable).filter(Timetable.slot_id == slot_id).delete(synchronize_session=False)
+    db.query(TeacherAvailability).filter(TeacherAvailability.slot_id == slot_id).delete(synchronize_session=False)
+    db.query(TeacherDateUnavailability).filter(TeacherDateUnavailability.slot_id == slot_id).delete(synchronize_session=False)
     db.query(ScheduledSession).filter(ScheduledSession.slot_id == slot_id).update(
         {ScheduledSession.slot_id: None}, synchronize_session=False
     )
@@ -123,27 +124,43 @@ class TimeSlotBatchRequest(BaseModel):
 
 @router.post("/batch", response_model=List[TimeSlotRead], status_code=status.HTTP_201_CREATED)
 def batch_create_timeslots(payload: TimeSlotBatchRequest, db: Session = Depends(get_db)) -> List[TimeSlotRead]:
-    from app.models.models import Timetable, TeacherAvailability
+    from app.models.models import Timetable, TeacherAvailability, TeacherDateUnavailability
     from app.models.semester import ScheduledSession
 
-    # Clean up dependent records before replacing slots
-    db.query(Timetable).delete()
-    db.query(TeacherAvailability).delete()
-    db.query(ScheduledSession).update({ScheduledSession.slot_id: None}, synchronize_session=False)
-    db.query(TimeSlot).delete()
+    desired_keys = [
+        (day, p)
+        for day in payload.days
+        for p in range(1, int(payload.periods_per_day) + 1)
+    ]
+    desired_set = set(desired_keys)
 
-    new_slots = []
-    for day in payload.days:
-        for p in range(1, int(payload.periods_per_day) + 1):
-            slot = TimeSlot(day=day, period_number=p)
+    existing_slots = db.query(TimeSlot).all()
+    existing_by_key = {(s.day, s.period_number): s for s in existing_slots}
+    obsolete_ids = [s.slot_id for s in existing_slots if (s.day, s.period_number) not in desired_set]
+
+    # Clean up dependent records only for obsolete slots being removed
+    if obsolete_ids:
+        db.query(Timetable).filter(Timetable.slot_id.in_(obsolete_ids)).delete(synchronize_session=False)
+        db.query(TeacherAvailability).filter(TeacherAvailability.slot_id.in_(obsolete_ids)).delete(synchronize_session=False)
+        db.query(TeacherDateUnavailability).filter(TeacherDateUnavailability.slot_id.in_(obsolete_ids)).delete(synchronize_session=False)
+        db.query(ScheduledSession).filter(ScheduledSession.slot_id.in_(obsolete_ids)).update(
+            {ScheduledSession.slot_id: None}, synchronize_session=False
+        )
+        db.query(TimeSlot).filter(TimeSlot.slot_id.in_(obsolete_ids)).delete(synchronize_session=False)
+
+    created_slots = []
+    for key in desired_keys:
+        if key not in existing_by_key:
+            slot = TimeSlot(day=key[0], period_number=key[1])
             db.add(slot)
-            new_slots.append(slot)
+            created_slots.append(slot)
+            existing_by_key[key] = slot
 
     db.commit()
-    for s in new_slots:
+    for s in created_slots:
         db.refresh(s)
 
     return [
-        TimeSlotRead(slot_id=s.slot_id, day=s.day, period_number=s.period_number)
-        for s in new_slots
-    ]
+        TimeSlotRead(slot_id=existing_by_key[key].slot_id, day=key[0], period_number=key[1])
+        for key in desired_keys
+    ]

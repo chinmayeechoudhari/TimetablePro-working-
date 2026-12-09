@@ -122,9 +122,17 @@ export default function TimeSlotForm() {
           periods_per_day: parseInt(periodsPerDay),
         })
       } catch (batchErr) {
-        // Fallback for legacy individual requests
+        const statusCode = batchErr?.response?.status
+        if (statusCode && statusCode !== 404 && statusCode !== 405) {
+          throw batchErr
+        }
+        // Fallback for legacy endpoints without /timeslots/batch
         for (const slot of slots) {
-          await axios.delete(`${BASE}/timeslots/${slot.slot_id}`)
+          try {
+            await axios.delete(`${BASE}/timeslots/${slot.slot_id}`)
+          } catch (delErr) {
+            if (delErr?.response?.status !== 404) throw delErr
+          }
         }
         for (const day of orderedDays) {
           for (let p = 1; p <= parseInt(periodsPerDay); p++) {
