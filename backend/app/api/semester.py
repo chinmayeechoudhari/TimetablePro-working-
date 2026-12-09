@@ -245,6 +245,36 @@ def _serialize_session(item):
     }
 
 
+def _fetch_serialized_sessions(db: Session, version_id: int) -> list[dict]:
+    """Query ScheduledSession columns directly as tuples to avoid heavy ORM hydration."""
+    rows = (
+        db.query(
+            ScheduledSession.session_id,
+            ScheduledSession.version_id,
+            ScheduledSession.session_date,
+            ScheduledSession.weekday,
+            ScheduledSession.period_number,
+            ScheduledSession.slot_id,
+            ScheduledSession.class_id,
+            ScheduledSession.subject_id,
+            ScheduledSession.teacher_id,
+            ScheduledSession.room_id,
+            ScheduledSession.session_status,
+            ScheduledSession.is_locked,
+            ScheduledSession.lock_reason,
+            ScheduledSession.closure_conflict,
+            ScheduledSession.source_event_id,
+            ScheduledSession.original_session_id,
+            ScheduledSession.replacement_approved,
+            ScheduledSession.outcome_note,
+        )
+        .filter(ScheduledSession.version_id == version_id)
+        .order_by(ScheduledSession.session_date, ScheduledSession.period_number, ScheduledSession.class_id)
+        .all()
+    )
+    return [_serialize_session_row(r) for r in rows]
+
+
 def _serialize_version(item, include_sessions=False):
     result = {
         "version_id": item.version_id,
@@ -309,34 +339,7 @@ def list_versions(
                 chosen = latest_active or published_ver or rows[0]
             active_vid = chosen.version_id
 
-        active_sessions = []
-        if active_vid is not None:
-            session_rows = (
-                db.query(
-                    ScheduledSession.session_id,
-                    ScheduledSession.version_id,
-                    ScheduledSession.session_date,
-                    ScheduledSession.weekday,
-                    ScheduledSession.period_number,
-                    ScheduledSession.slot_id,
-                    ScheduledSession.class_id,
-                    ScheduledSession.subject_id,
-                    ScheduledSession.teacher_id,
-                    ScheduledSession.room_id,
-                    ScheduledSession.session_status,
-                    ScheduledSession.is_locked,
-                    ScheduledSession.lock_reason,
-                    ScheduledSession.closure_conflict,
-                    ScheduledSession.source_event_id,
-                    ScheduledSession.original_session_id,
-                    ScheduledSession.replacement_approved,
-                    ScheduledSession.outcome_note,
-                )
-                .filter(ScheduledSession.version_id == active_vid)
-                .order_by(ScheduledSession.session_date, ScheduledSession.period_number, ScheduledSession.class_id)
-                .all()
-            )
-            active_sessions = [_serialize_session_row(r) for r in session_rows]
+        active_sessions = _fetch_serialized_sessions(db, active_vid) if active_vid is not None else []
 
         out = []
         for row in rows:
@@ -481,7 +484,12 @@ def create_draft(term_id: int, created_by: str | None = None, notes: str | None 
 
 @router.get("/versions/{version_id}")
 def get_version(version_id: int, db: Session = Depends(get_db)):
-    return _serialize_version(_version(db, version_id), include_sessions=True)
+    version = _version(db, version_id)
+    if isinstance(db, Session):
+        data = _serialize_version(version, include_sessions=False)
+        data["sessions"] = _fetch_serialized_sessions(db, version_id)
+        return data
+    return _serialize_version(version, include_sessions=True)
 
 
 @router.post("/versions/{version_id}/publish")

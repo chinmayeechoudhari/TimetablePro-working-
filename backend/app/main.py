@@ -1,3 +1,5 @@
+import asyncio
+from contextlib import asynccontextmanager
 import logging
 import os
 
@@ -26,7 +28,7 @@ from app.api.semester_workflow import router as semester_workflow_router
 from app.api.semester_optimize import router as semester_optimize_router
 
 from app.core.config import Base, engine, is_sqlite
-from app.core.read_cache import ReadCacheMiddleware, register_commit_invalidation
+from app.core.read_cache import ReadCacheMiddleware, register_commit_invalidation, warm_read_cache
 from app.models import models
 from app.models import calendar as calendar_models
 from app.models import semester as semester_models
@@ -42,12 +44,25 @@ logger = logging.getLogger("timetable")
 # ── Database ─────────────────────────────────────────────────
 Base.metadata.create_all(bind=engine)
 
+@asynccontextmanager
+async def _lifespan(app_instance: FastAPI):
+    warm_task = None
+    if not is_sqlite and "PYTEST_CURRENT_TEST" not in os.environ:
+        warm_task = asyncio.create_task(warm_read_cache(app_instance))
+    try:
+        yield
+    finally:
+        if warm_task and not warm_task.done():
+            warm_task.cancel()
+
+
 # ── App ──────────────────────────────────────────────────────
 app = FastAPI(
     title="Timetable Generator API",
     version="1.0.0",
     docs_url="/docs",
     redoc_url="/redoc",
+    lifespan=_lifespan,
 )
 
 # ── CORS ─────────────────────────────────────────────────────

@@ -68,7 +68,7 @@ def _load_saved_constraints(db: Session) -> list[GeneratedConstraint]:
     if not isinstance(db, (Session, _CachedReadDB)):
         return []
 
-    rows = db.query(Constraint).order_by(Constraint.constraint_id.asc()).all()
+    rows = sorted(db.query(Constraint).all(), key=lambda r: getattr(r, "constraint_id", 0))
     saved: list[GeneratedConstraint] = []
 
     for row in rows:
@@ -111,8 +111,12 @@ def build_and_solve(
         CP-SAT compilation
     """
 
-    solver_db = _CachedReadDB(db) if isinstance(db, Session) else db
-    data = load_solver_data(db)
+    if isinstance(db, Session):
+        solver_db = _CachedReadDB(db)
+        data = load_solver_data(db, cache_target=solver_db._all_cache)
+    else:
+        solver_db = db
+        data = load_solver_data(db)
     data["db"] = solver_db
     model = cp_model.CpModel()
 

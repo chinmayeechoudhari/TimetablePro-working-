@@ -132,21 +132,33 @@ export default function StatusDashboard() {
 
   async function fetchDashboard(forceRefresh = false) {
     try {
-      setLoading(true);
+      const hasCachedData =
+        teachers.length > 0 || rooms.length > 0 || classes.length > 0 || subjects.length > 0;
+      if (forceRefresh || !hasCachedData) {
+        setLoading(true);
+      }
       setError("");
 
+      // Load core resource counts first (instant from cache after first visit) and hydrate
+      // preflight validation in parallel without keeping the full screen stuck behind a spinner.
+      const validatePromise = apiGet(`${BASE}/validate`, { forceRefresh, timeout: 30000 })
+        .then((res) => {
+          setValidation(res.data || null);
+          return res;
+        })
+        .catch(() => null);
+
       const results = await Promise.allSettled([
-        apiGet(`${BASE}/teachers`, { forceRefresh, timeout: 15000 }),
-        apiGet(`${BASE}/rooms`, { forceRefresh, timeout: 15000 }),
-        apiGet(`${BASE}/classes`, { forceRefresh, timeout: 15000 }),
-        apiGet(`${BASE}/subjects`, { forceRefresh, timeout: 15000 }),
-        apiGet(`${BASE}/validate`, { forceRefresh, ttl: 30000, timeout: 15000 }),
+        apiGet(`${BASE}/teachers`, { forceRefresh, timeout: 25000 }),
+        apiGet(`${BASE}/rooms`, { forceRefresh, timeout: 25000 }),
+        apiGet(`${BASE}/classes`, { forceRefresh, timeout: 25000 }),
+        apiGet(`${BASE}/subjects`, { forceRefresh, timeout: 25000 }),
       ]);
 
-      const [teacherRes, roomRes, classRes, subjectRes, validationRes] = results;
+      const [teacherRes, roomRes, classRes, subjectRes] = results;
 
       const anySuccess = results.some(r => r.status === 'fulfilled');
-      if (!anySuccess) {
+      if (!anySuccess && !hasCachedData) {
         setError(`Unable to connect to backend server at ${BASE}. Please make sure the backend is running.`);
         return;
       }
@@ -155,7 +167,9 @@ export default function StatusDashboard() {
       if (roomRes.status === 'fulfilled') setRooms(roomRes.value.data || []);
       if (classRes.status === 'fulfilled') setClasses(classRes.value.data || []);
       if (subjectRes.status === 'fulfilled') setSubjects(subjectRes.value.data || []);
-      if (validationRes.status === 'fulfilled') setValidation(validationRes.value.data || null);
+      setLoading(false);
+
+      await validatePromise;
     } catch (err) {
       console.error(err);
       setError("Unable to load dashboard.");

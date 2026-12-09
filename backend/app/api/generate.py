@@ -14,7 +14,7 @@ from sqlalchemy.orm import Session
 from app.core.config import get_db, SessionLocal
 from app.models.calendar import AcademicTerm
 from app.models.models import Constraint, Subject, Timetable
-from app.solver.solver import build_and_solve
+from app.solver.solver import build_and_solve, _CachedReadDB
 from app.solver.validator import run_preflight_checks
 from app.constraints.schemas import GeneratedConstraint
 from app.constraints.validator import validate_constraint
@@ -53,7 +53,7 @@ def _saved_constraint_issues(db: Session) -> tuple[list[str], list[str]]:
     """Validate saved rules before generation so stale rules fail preflight."""
     issues: list[str] = []
     passed: list[str] = []
-    rows = db.query(Constraint).order_by(Constraint.constraint_id.asc()).all()
+    rows = sorted(db.query(Constraint).all(), key=lambda r: getattr(r, "constraint_id", 0))
 
     if not rows:
         passed.append("No saved user constraints are active.")
@@ -139,8 +139,9 @@ async def get_generate_status_compat(task_id: str, db=Depends(_noop_db)):
 @router.get("/validate")
 def validate_generate(db: Session = Depends(get_db)):
     """Run the real timetable preflight checks used by the Generate page."""
-    report = run_preflight_checks(db)
-    saved_issues, saved_passed = _saved_constraint_issues(db)
+    cached_db = _CachedReadDB(db) if isinstance(db, Session) else db
+    report = run_preflight_checks(cached_db)
+    saved_issues, saved_passed = _saved_constraint_issues(cached_db)
 
     issues = list(report.get("issues", [])) + saved_issues
     warnings = list(report.get("warnings", []))

@@ -42,7 +42,22 @@ def parse_and_save_solution(solver, assign, db: Session, scope_subject_ids=None)
                 db.query(Timetable).filter(Timetable.subject_id.in_(scoped_ids)).delete(synchronize_session=False)
         else:
             db.query(Timetable).delete()
-        db.bulk_save_objects(new_entries)
+        if isinstance(db, Session):
+            db.execute(
+                Timetable.__table__.insert(),
+                [
+                    {
+                        "class_id": e.class_id,
+                        "subject_id": e.subject_id,
+                        "teacher_id": e.teacher_id,
+                        "slot_id": e.slot_id,
+                        "room_id": e.room_id,
+                    }
+                    for e in new_entries
+                ],
+            )
+        else:
+            db.bulk_save_objects(new_entries)
         db.commit()
     except Exception:
         db.rollback()
@@ -69,4 +84,4 @@ def solution_to_dict(solver, assign) -> list:
                 'room_id':    r
             })
 
-    return result
+    return result

@@ -261,7 +261,9 @@ export default function CalendarPage() {
   useEffect(() => {
     if (!selectedId) { setLatestDraftSessions([]); return }
     let alive = true
-    axios.get(`${API}/semester/terms/${selectedId}/versions`)
+    axios.get(`${API}/semester/terms/${selectedId}/versions`, {
+      params: { include_sessions: false, include_active_sessions: true, published_only: false },
+    })
       .then(r => {
         if (!alive) return
         const list = r.data || []

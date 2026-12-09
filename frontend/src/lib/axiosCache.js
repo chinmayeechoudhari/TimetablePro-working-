@@ -2,7 +2,7 @@ import axios from 'axios'
 import { API_BASE } from './config'
 import { invalidateCache } from './apiCache'
 
-const DEFAULT_TTL_MS = 60_000
+const DEFAULT_TTL_MS = 1_800_000 // 30 minutes (mutations invalidate impacted prefixes immediately)
 const responseCache = new Map() // key -> { data, status, statusText, timestamp }
 const inflightRequests = new Map() // key -> Promise
 let installed = false
@@ -52,8 +52,25 @@ function shouldInvalidateOnMutation(config, url) {
   return true
 }
 
-export function clearAxiosCache() {
-  responseCache.clear()
+function getScopedInvalidationPrefixes(url) {
+  if (/\/constraints\b/.test(url)) return ['/constraints', '/validate']
+  if (/\/teacher-availabilities\b/.test(url)) return ['/teacher-availabilities', '/validate', '/semester/']
+  if (/\/calendar\//.test(url)) return ['/calendar/', '/semester/', '/validate']
+  if (/\/semester\//.test(url)) return ['/semester/', '/timetable', '/validate']
+  if (/\/generate\b/.test(url)) return ['/timetable', '/validate', '/semester/']
+  return null
+}
+
+export function clearAxiosCache(prefixes = null) {
+  if (!prefixes || !prefixes.length) {
+    responseCache.clear()
+    return
+  }
+  for (const key of Array.from(responseCache.keys())) {
+    if (prefixes.some((prefix) => key.includes(prefix))) {
+      responseCache.delete(key)
+    }
+  }
 }
 
 export function installAxiosCache() {
@@ -100,7 +117,7 @@ export function installAxiosCache() {
         const status = err?.response?.status
         const isTransient = !status || status >= 500
         if (!isTransient) throw err
-        await new Promise((r) => setTimeout(r, 400))
+        await new Promise((r) => setTimeout(r, 350))
         return await baseAdapter(config)
       }
     }
@@ -128,8 +145,13 @@ export function installAxiosCache() {
   axios.interceptors.response.use((res) => {
     const key = buildCacheKey(res.config || {})
     if (shouldInvalidateOnMutation(res.config, key)) {
-      clearAxiosCache()
-      invalidateCache()
+      const prefixes = getScopedInvalidationPrefixes(key)
+      clearAxiosCache(prefixes)
+      if (!prefixes) {
+        invalidateCache()
+      } else {
+        prefixes.forEach((p) => invalidateCache(p))
+      }
     }
     return res
   })
@@ -138,6 +160,21 @@ export function installAxiosCache() {
 export function scheduleBackgroundPrefetch() {
   if (typeof window === 'undefined') return
   const run = async () => {
+    // Preload lazy route bundles so navigation between views has zero chunk-fetch delay
+    const routeImports = [
+      () => import('../components/TimetableGrid.jsx'),
+      () => import('../components/TeacherAvailabilityForm.jsx'),
+      () => import('../components/CalendarPage.jsx'),
+      () => import('../components/GenerateTimetable.jsx'),
+      () => import('../pages/ConstraintsPage.jsx'),
+      () => import('../components/AcademicSubjects.jsx'),
+      () => import('../components/FacultyAssignments.jsx'),
+      () => import('../components/AcademicStructureV2.jsx'),
+      () => import('../components/RoomForm.jsx'),
+      () => import('../components/TimeSlotForm.jsx'),
+    ]
+    Promise.allSettled(routeImports.map((loader) => loader().catch(() => null)))
+
     const batch1 = [
       `${API_BASE}/teachers`,
       `${API_BASE}/rooms`,
@@ -149,6 +186,8 @@ export function scheduleBackgroundPrefetch() {
       `${API_BASE}/calendar/terms`,
       `${API_BASE}/academic-structure`,
       `${API_BASE}/constraints`,
+      `${API_BASE}/validate`,
+      `${API_BASE}/timetable`,
     ]
     await Promise.allSettled(batch1.map((u) => axios.get(u)))
     const batch2Res = await Promise.allSettled(batch2.map((u) => axios.get(u)))
@@ -162,14 +201,22 @@ export function scheduleBackgroundPrefetch() {
           axios.get(`${API_BASE}/teaching-assignments/groups`, { params: { term_id: tid } }),
           axios.get(`${API_BASE}/teaching-assignments`, { params: { term_id: tid } }),
           axios.get(`${API_BASE}/calendar/terms/${tid}/events`),
+          axios.get(`${API_BASE}/teacher-availabilities`),
+          axios.get(`${API_BASE}/teacher-availabilities/dates`),
+          axios.get(`${API_BASE}/semester/terms/${tid}/versions`, {
+            params: { include_sessions: false, include_active_sessions: true, published_only: false },
+          }),
+          axios.get(`${API_BASE}/semester/terms/${tid}/versions`, {
+            params: { include_sessions: false, include_active_sessions: true, published_only: true },
+          }),
         ])
       }
     }
   }
 
   if (typeof window.requestIdleCallback === 'function') {
-    window.requestIdleCallback(() => { void run() }, { timeout: 2000 })
+    window.requestIdleCallback(() => { void run() }, { timeout: 1200 })
   } else {
-    setTimeout(() => { void run() }, 1200)
+    setTimeout(() => { void run() }, 500)
   }
 }
